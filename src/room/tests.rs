@@ -14,6 +14,7 @@ fn manager() -> RoomManager {
 fn direct(code: &str) -> Allocation {
     Allocation::Direct {
         invite_code: code.into(),
+        join_token: format!("test-master-{code}"),
         max_players: 0,
     }
 }
@@ -98,12 +99,23 @@ async fn direct_room_serializes_guest_admission_and_start() {
         Err(RoomError::RoomNotReady)
     );
     let master = room
-        .join(Admission::DirectMaster, master_out.clone())
+        .join(
+            Admission::DirectMaster {
+                join_token: "test-master-1-ABCD".into(),
+            },
+            master_out.clone(),
+        )
         .await
         .expect("join Master");
     assert_eq!(master.get(), 1);
     assert_eq!(
-        room.join(Admission::DirectMaster, master_out.clone()).await,
+        room.join(
+            Admission::DirectMaster {
+                join_token: "test-master-1-ABCD".into()
+            },
+            master_out.clone()
+        )
+        .await,
         Err(RoomError::InvalidAdmission)
     );
     let (guest_out, _guest_in) = mpsc::channel(1);
@@ -214,7 +226,12 @@ async fn timers_remove_reservations_and_expired_admissions() {
         .expect("reserve match");
     let (outbound, mut lobby_in) = mpsc::channel(1);
     lobby
-        .join(Admission::DirectMaster, outbound)
+        .join(
+            Admission::DirectMaster {
+                join_token: "test-master-2-ABCD".into(),
+            },
+            outbound,
+        )
         .await
         .expect("join Master");
     let (outbound, mut match_in) = mpsc::channel(1);
@@ -264,7 +281,12 @@ async fn unlimited_match_closes_only_after_empty_timeout() {
         .expect("reserve room");
     let (outbound, _received) = mpsc::channel(1);
     let peer = room
-        .join(Admission::DirectMaster, outbound)
+        .join(
+            Admission::DirectMaster {
+                join_token: "test-master-1-ABCD".into(),
+            },
+            outbound,
+        )
         .await
         .expect("join");
     room.start(peer).await.expect("start alone");
@@ -308,4 +330,33 @@ async fn full_room_inbox_reports_busy_without_hiding_the_room() {
         .await
         .expect("retry close");
     assert_eq!(rooms.reserved_rooms(), 0);
+}
+
+#[tokio::test]
+async fn disabling_direct_creation_preserves_existing_admissions_and_matchmaking() {
+    let rooms = manager();
+    let admin = AdminConfig::default();
+    let old = rooms
+        .allocate(admin, direct("1-ABCD"))
+        .expect("reserve existing room");
+    let disabled = AdminConfig {
+        direct_rooms_enabled: false,
+        ..admin
+    };
+    assert!(matches!(
+        rooms.create_direct(disabled, 0),
+        Err(RoomError::DirectRoomsDisabled)
+    ));
+    assert!(rooms.allocate(disabled, matchmaking("match-1")).is_ok());
+    let (outbound, _received) = mpsc::channel(1);
+    assert!(
+        old.join(
+            Admission::DirectMaster {
+                join_token: "test-master-1-ABCD".into()
+            },
+            outbound
+        )
+        .await
+        .is_ok()
+    );
 }

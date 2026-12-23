@@ -6,6 +6,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tokio::{
     sync::{mpsc, oneshot},
     time::{Instant, sleep_until},
@@ -13,10 +14,15 @@ use tokio::{
 
 use crate::{
     config::AdminConfig,
-    protocol::{CloseReason, Event, encode_event},
+    protocol::{
+        ApiResult, CloseReason, Event, JoinSnapshot, PlayerSnapshot, Response,
+        RoomStage as WireStage, RoomType, encode_event, encode_response,
+    },
 };
 
-use super::{Admission, Key, PeerId, Registration, RoomError, RoomSnapshot, RoomStage};
+use super::{
+    Admission, JoinRequest, Key, PeerId, Registration, RoomError, RoomSnapshot, RoomStage,
+};
 
 pub(super) enum Mode {
     Direct {
@@ -33,6 +39,7 @@ pub(super) enum Command {
     Join {
         admission: Admission,
         outbound: mpsc::Sender<Bytes>,
+        request: Option<JoinRequest>,
         reply: oneshot::Sender<Result<PeerId, RoomError>>,
     },
     Leave {
@@ -128,6 +135,8 @@ pub(super) struct Actor {
     stage: RoomStage,
     deadlines: Deadlines,
     peers: BTreeMap<PeerId, mpsc::Sender<Bytes>>,
+    reconnect_tokens: BTreeMap<PeerId, String>,
+    start_deadline_at: Option<String>,
     last_peer_id: u16,
     started_at: Option<Instant>,
     max_packet_size: usize,
@@ -146,6 +155,8 @@ impl Actor {
             stage: RoomStage::WaitingForFirstJoin,
             deadlines,
             peers: BTreeMap::new(),
+            reconnect_tokens: BTreeMap::new(),
+            start_deadline_at: None,
             last_peer_id: 0,
             started_at: None,
             max_packet_size,
@@ -170,10 +181,15 @@ impl Actor {
                 Some(Command::Join {
                     admission,
                     outbound,
+                    request,
                     reply,
                 }) => {
-                    if !reply.is_closed() {
-                        let _ = reply.send(self.join(admission, outbound, now));
+                    if !reply.is_closed()
+                        && let Err(Ok(peer)) =
+                            reply.send(self.join(admission, outbound, request, now))
+                        && let Some(reason) = self.leave(peer, now)
+                    {
+                        break (reason, None, None);
                     }
                 }
                 Some(Command::Leave { peer, reply }) => {
@@ -224,6 +240,7 @@ impl Actor {
         &mut self,
         admission: Admission,
         outbound: mpsc::Sender<Bytes>,
+        request: Option<JoinRequest>,
         now: Instant,
     ) -> Result<PeerId, RoomError> {
         if self.stage == RoomStage::InMatch {
@@ -238,20 +255,23 @@ impl Actor {
             .and_then(PeerId::new)
             .ok_or(RoomError::RoomFull)?;
         let mut auto_start = None;
-        match (&mut self.mode, admission) {
-            (Mode::Direct { master, .. }, Admission::DirectMaster)
+        let mut start_at = None;
+        let mut master_id = None;
+        match (&self.mode, &admission) {
+            (Mode::Direct { .. }, Admission::DirectMaster { join_token })
                 if self.stage == RoomStage::WaitingForFirstJoin =>
             {
-                let start_at = until(now, self.deadlines.direct_start_delay)?;
-                *master = Some(peer);
-                self.deadlines.join_at = None;
-                self.deadlines.start_at = Some(start_at);
+                if self.registration.master_token.as_ref() != Some(join_token) {
+                    return Err(RoomError::InvalidAdmission);
+                }
+                start_at = Some(until(now, self.deadlines.direct_start_delay)?);
+                master_id = Some(peer);
             }
             (Mode::Direct { limit, master }, Admission::DirectGuest { invite_code }) => {
                 let Key::Invite(code) = &self.registration.key else {
                     return Err(RoomError::InvalidAdmission);
                 };
-                if *code != invite_code {
+                if code != invite_code {
                     return Err(RoomError::InvalidAdmission);
                 }
                 if self.stage == RoomStage::WaitingForFirstJoin {
@@ -260,23 +280,88 @@ impl Actor {
                 if self.peers.len() >= usize::from(limit.get()) {
                     return Err(RoomError::RoomFull);
                 }
-                if master.is_none() {
-                    *master = Some(peer);
-                }
+                master_id = master.or(Some(peer));
             }
             (Mode::Matchmaking { remaining, count }, Admission::Matchmaking { player_id }) => {
-                if !remaining.contains(&player_id) {
+                if !remaining.contains(player_id) {
                     return Err(RoomError::InvalidAdmission);
                 }
                 if self.peers.len() + 1 == *count {
                     auto_start = Some(self.deadlines.match_end(now)?);
                 }
-                // The actor is the sole owner of the roster's remaining admissions.
-                remaining.remove(&player_id);
             }
             _ => return Err(RoomError::InvalidAdmission),
         }
 
+        let wire_deadline = if start_at.is_some() {
+            let delay = time::Duration::try_from(self.deadlines.direct_start_delay)
+                .map_err(|_| RoomError::Unavailable)?;
+            Some(
+                OffsetDateTime::now_utc()
+                    .checked_add(delay)
+                    .ok_or(RoomError::Unavailable)?
+                    .format(&Rfc3339)
+                    .map_err(|_| RoomError::Unavailable)?,
+            )
+        } else {
+            self.start_deadline_at.clone()
+        };
+        if let Some(request) = request {
+            let Key::Invite(invite_code) = &self.registration.key else {
+                return Err(RoomError::ModeNotAllowed);
+            };
+            let reconnect_token =
+                crate::credentials::token().map_err(|_| RoomError::Unavailable)?;
+            let snapshot = JoinSnapshot {
+                room_id: self.registration.id.to_string(),
+                room_type: RoomType::Direct,
+                stage: WireStage::WaitingForPlayers,
+                peer_id: peer,
+                master_peer_id: master_id,
+                players: self
+                    .peers
+                    .keys()
+                    .copied()
+                    .chain([peer])
+                    .map(|peer_id| PlayerSnapshot {
+                        peer_id,
+                        player_id: None,
+                        team: None,
+                        connected: true,
+                    })
+                    .collect(),
+                locked: false,
+                start_deadline_at: wire_deadline.clone(),
+                started_at: None,
+                invite_code: Some(invite_code.clone()),
+                reconnect_token: reconnect_token.clone(),
+            };
+            let response = Response {
+                request_id: Some(request.request_id),
+                action: Some(request.action),
+                outcome: ApiResult::success(Some(snapshot)),
+            };
+            let packet = encode_response(Some(peer), &response, self.max_packet_size)
+                .map_err(|_| RoomError::Unavailable)?;
+            outbound
+                .try_send(packet)
+                .map_err(|_| RoomError::Unavailable)?;
+            self.reconnect_tokens.insert(peer, reconnect_token);
+        }
+
+        match (&mut self.mode, admission) {
+            (Mode::Direct { master, .. }, _) => *master = master_id,
+            (Mode::Matchmaking { remaining, .. }, Admission::Matchmaking { player_id }) => {
+                remaining.remove(&player_id);
+            }
+            _ => {}
+        }
+        if let Some(start_at) = start_at {
+            self.registration.consume_master_token();
+            self.deadlines.join_at = None;
+            self.deadlines.start_at = Some(start_at);
+            self.start_deadline_at = wire_deadline;
+        }
         self.peers.insert(peer, outbound);
         self.last_peer_id = peer.get();
         self.stage = RoomStage::Lobby;
@@ -314,6 +399,7 @@ impl Actor {
 
     fn leave(&mut self, peer: PeerId, now: Instant) -> Option<CloseReason> {
         self.peers.remove(&peer)?;
+        self.reconnect_tokens.remove(&peer);
         match &mut self.mode {
             Mode::Direct { master, .. } if *master == Some(peer) => {
                 *master = self.peers.keys().next().copied();

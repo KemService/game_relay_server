@@ -1,16 +1,28 @@
 //! HTTP endpoints for game clients.
 
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use axum::extract::{State, WebSocketUpgrade, ws::rejection::WebSocketUpgradeRejection};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{
+    DefaultBodyLimit, FromRequest, Request, State, WebSocketUpgrade,
+    ws::rejection::WebSocketUpgradeRejection,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::{Json, Router, routing::get};
-use serde::Serialize;
+use axum::{
+    Json, Router,
+    routing::{get, post},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use tokio::sync::Semaphore;
+use tokio::time::{Instant, timeout};
 
 use crate::config::{AllowedOrigins, Config};
 use crate::protocol::{ApiResult, ErrorCode, SUBPROTOCOL};
+use crate::room::{RoomError, RoomManager};
 use crate::transport::{SessionLimits, WebSocketTransport, run_peer};
 
 const WS_PATH: &str = "/ws";
@@ -19,6 +31,28 @@ struct PublicState {
     config: Config,
     connections: Arc<Semaphore>,
     session: SessionLimits,
+    rooms: RoomManager,
+    creates: Mutex<CreateWindow>,
+}
+
+struct CreateWindow {
+    started: Instant,
+    requests: u16,
+}
+
+impl CreateWindow {
+    fn allow(&mut self, now: Instant) -> bool {
+        const REQUESTS_PER_SECOND: u16 = 120;
+        if now.duration_since(self.started) >= Duration::from_secs(1) {
+            self.started = now;
+            self.requests = 0;
+        }
+        if self.requests >= REQUESTS_PER_SECOND {
+            return false;
+        }
+        self.requests += 1;
+        true
+    }
 }
 
 /// Returns the name of an invalid capacity before it can reach Tokio.
@@ -31,6 +65,7 @@ pub fn public_router(config: Config) -> Result<Router, &'static str> {
         return Err("PEER_OUTBOUND_QUEUE_SIZE");
     }
     let connections = Arc::new(Semaphore::new(startup.max_connections));
+    let rooms = RoomManager::new(startup).map_err(|_| "ROOM_INBOX_SIZE")?;
     let session = SessionLimits {
         max_packet_size: startup.max_packet_size_bytes,
         outbound_capacity: startup.peer_outbound_queue_size,
@@ -41,16 +76,83 @@ pub fn public_router(config: Config) -> Result<Router, &'static str> {
         config,
         connections,
         session,
+        rooms,
+        creates: Mutex::new(CreateWindow {
+            started: Instant::now(),
+            requests: 0,
+        }),
     });
     Ok(Router::new()
         .route("/healthz", get(health))
         .route("/api/protocols", get(protocols))
+        .route(
+            "/api/rooms/direct",
+            post(create_direct).layer(DefaultBodyLimit::max(4096)),
+        )
         .route(WS_PATH, get(websocket))
         .fallback(|| async { error(StatusCode::NOT_FOUND, ErrorCode::InvalidRequest) })
         .method_not_allowed_fallback(|| async {
             error(StatusCode::METHOD_NOT_ALLOWED, ErrorCode::InvalidRequest)
         })
         .with_state(state))
+}
+
+async fn create_direct(State(state): State<Arc<PublicState>>, request: Request) -> Response {
+    let admin = state.config.store.admin();
+    if !admin.direct_rooms_enabled {
+        return error(StatusCode::CONFLICT, ErrorCode::DirectRoomsDisabled);
+    }
+    let allowed = state
+        .creates
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .allow(Instant::now());
+    if !allowed {
+        return error(StatusCode::TOO_MANY_REQUESTS, ErrorCode::RateLimited);
+    }
+    let Ok(Ok(Json(body))) = timeout(
+        state.session.auth_timeout,
+        Json::<Box<RawValue>>::from_request(request, &state),
+    )
+    .await
+    else {
+        return error(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
+    };
+    if !body.get().starts_with('{') {
+        return error(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
+    }
+    let Ok(DirectRoomRequest { max_players }) = serde_json::from_str(body.get()) else {
+        return error(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
+    };
+    if max_players > admin.room_max_players {
+        return error(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
+    }
+    match state.rooms.create_direct(admin, max_players) {
+        Ok(created) => (
+            StatusCode::CREATED,
+            [(header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
+            Json(ApiResult::success(Some(created))),
+        )
+            .into_response(),
+        Err(RoomError::ServerFull) => error(StatusCode::CONFLICT, ErrorCode::ServerFull),
+        Err(RoomError::DirectRoomsDisabled) => {
+            error(StatusCode::CONFLICT, ErrorCode::DirectRoomsDisabled)
+        }
+        Err(RoomError::InvalidAllocation) => {
+            error(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest)
+        }
+        Err(_) => error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::ServiceUnavailable,
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DirectRoomRequest {
+    #[serde(default)]
+    max_players: u16,
 }
 
 async fn health() -> Json<ApiResult<Health>> {
@@ -104,7 +206,7 @@ async fn websocket(
         .max_write_buffer_size(max.max(125).saturating_add(14))
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            run_peer(WebSocketTransport(socket), limits).await;
+            run_peer(WebSocketTransport(socket), limits, &state.rooms).await;
         })
 }
 
