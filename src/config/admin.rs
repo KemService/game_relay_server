@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use super::{ConfigError, deadline_fits, parsed};
+use super::{
+    ConfigError,
+    startup::{deadline_fits, parsed},
+};
 
 /// Copy this configuration when allocating a room so existing rooms retain
 /// their original limits and deadlines after an Admin update.

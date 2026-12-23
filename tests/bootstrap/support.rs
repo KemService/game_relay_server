@@ -1,0 +1,303 @@
+use std::{
+    io::{Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    path::Path,
+    process::{Child, Command, Output, Stdio},
+    sync::Mutex,
+    thread,
+    time::{Duration, Instant},
+};
+
+static RELAY_STARTUP: Mutex<()> = Mutex::new(());
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::{net::TcpStream as AsyncTcpStream, time::timeout};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{
+        Error as WsError, Message,
+        client::IntoClientRequest,
+        http::{HeaderValue, StatusCode, header},
+        protocol::frame::coding::CloseCode,
+    },
+};
+
+pub(super) fn relay(data_dir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_game_relay_server"));
+    command.env_clear().env("DATA_DIR", data_dir);
+    command
+}
+
+pub(super) struct RunningRelay {
+    child: Option<Child>,
+    pub(super) address: SocketAddr,
+    pub(super) control: SocketAddr,
+}
+
+impl RunningRelay {
+    pub(super) fn start(command: &mut Command) -> Self {
+        // Reserve and hand off ports for one fixture at a time. The child
+        // binds them after the parent releases the reservations.
+        let _startup = RELAY_STARTUP
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve local port");
+        let address = reservation.local_addr().expect("read local address");
+        let control_reservation =
+            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve control port");
+        let control = control_reservation
+            .local_addr()
+            .expect("read control address");
+        command
+            .env("PUBLIC_LISTEN_ADDR", address.to_string())
+            .env("CONTROL_LISTEN_ADDR", control.to_string())
+            .env("TOKIO_WORKER_THREADS", "2")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        drop(reservation);
+        drop(control_reservation);
+        let child = command.spawn().expect("start Relay");
+        let mut server = Self {
+            child: Some(child),
+            address,
+            control,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let exited = server
+                .child
+                .as_mut()
+                .expect("Relay child")
+                .try_wait()
+                .expect("check Relay");
+            assert!(exited.is_none(), "Relay exited before listening");
+            if TcpStream::connect_timeout(&address, Duration::from_millis(50)).is_ok() {
+                return server;
+            }
+            assert!(Instant::now() < deadline, "Relay did not start listening");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    pub(super) fn get(&self, route: &str) -> Value {
+        let mut connection = TcpStream::connect_timeout(&self.address, Duration::from_secs(2))
+            .expect("connect to Relay public HTTP");
+        connection
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("set read timeout");
+        connection
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .expect("set write timeout");
+        write!(
+            connection,
+            "GET {route} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            self.address
+        )
+        .expect("send public HTTP request");
+        let mut response = String::new();
+        connection
+            .read_to_string(&mut response)
+            .expect("read public HTTP response");
+        let (headers, body) = response
+            .split_once("\r\n\r\n")
+            .expect("split HTTP response");
+        assert!(headers.starts_with("HTTP/1.1 200 "));
+        serde_json::from_str(body).expect("decode public JSON response")
+    }
+
+    pub(super) fn stop(mut self) -> Output {
+        let mut child = self.child.take().expect("Relay child");
+        child.kill().expect("stop Relay");
+        child.wait_with_output().expect("collect Relay output")
+    }
+}
+
+impl Drop for RunningRelay {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+pub(super) fn command(opcode: u8, payload: &[u8]) -> Message {
+    Message::binary([&[opcode, 0, 0], payload].concat())
+}
+
+pub(super) fn post_direct(server: &RunningRelay, body: &str) -> (String, Value) {
+    post_json(server.address, "/api/rooms/direct", body, None)
+}
+
+pub(super) fn post_json(
+    address: SocketAddr,
+    path: &str,
+    body: &str,
+    bearer: Option<&str>,
+) -> (String, Value) {
+    let limit = Some(Duration::from_secs(2));
+    let mut connection =
+        TcpStream::connect_timeout(&address, Duration::from_secs(2)).expect("connect to HTTP");
+    connection
+        .set_read_timeout(limit)
+        .expect("set read timeout");
+    connection
+        .set_write_timeout(limit)
+        .expect("set write timeout");
+    let auth = bearer.map_or_else(String::new, |token| {
+        format!("Authorization: Bearer {token}\r\n")
+    });
+    let request = format!(
+        "POST {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{auth}\r\n{body}",
+        body.len()
+    );
+    connection
+        .write_all(request.as_bytes())
+        .expect("send HTTP request");
+    let mut response = String::new();
+    connection
+        .read_to_string(&mut response)
+        .expect("read create response");
+    let (headers, body) = response
+        .split_once("\r\n\r\n")
+        .expect("split create response");
+    (
+        headers.to_owned(),
+        serde_json::from_str(body).expect("decode create response"),
+    )
+}
+
+pub(super) async fn direct_reply(socket: &mut ClientSocket, input: Message) -> Value {
+    timeout(Duration::from_secs(3), socket.send(input))
+        .await
+        .expect("send before deadline")
+        .expect("send admission request");
+    let Message::Binary(response) = next_message(socket).await else {
+        panic!("expected binary response");
+    };
+    assert_eq!(response[0], 0x06);
+    let reply: Value = serde_json::from_slice(&response[3..]).expect("decode admission response");
+    if let Some(peer_id) = reply["data"]["peer_id"].as_u64() {
+        assert_eq!(
+            u64::from(u16::from_be_bytes([response[1], response[2]])),
+            peer_id
+        );
+    }
+    reply
+}
+
+pub(super) fn ws_command(opcode: u8, request_id: u32, data: Value) -> Message {
+    command(
+        opcode,
+        json!({"request_id":request_id,"data":data})
+            .to_string()
+            .as_bytes(),
+    )
+}
+
+pub(super) async fn room_event(socket: &mut ClientSocket, opcode: u8) -> Value {
+    let Message::Binary(packet) = next_message(socket).await else {
+        panic!("expected room event");
+    };
+    assert_eq!(&packet[..3], &[opcode, 0, 0]);
+    serde_json::from_slice::<Value>(&packet[3..]).expect("event JSON")["data"].clone()
+}
+
+pub(super) type ClientSocket = WebSocketStream<MaybeTlsStream<AsyncTcpStream>>;
+type Upgrade = Result<
+    (
+        ClientSocket,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    WsError,
+>;
+
+pub(super) async fn connect_ws(
+    server: &RunningRelay,
+    subprotocol: Option<&str>,
+    origin: Option<&str>,
+) -> Upgrade {
+    let mut request = format!("ws://{}/ws", server.address)
+        .into_client_request()
+        .expect("build WebSocket request");
+    if let Some(subprotocol) = subprotocol {
+        request.headers_mut().insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_str(subprotocol).expect("subprotocol header"),
+        );
+    }
+    if let Some(origin) = origin {
+        request.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_str(origin).expect("Origin header"),
+        );
+    }
+    timeout(Duration::from_secs(3), connect_async(request))
+        .await
+        .expect("finish WebSocket handshake before deadline")
+}
+
+pub(super) fn assert_upgrade_rejected(upgrade: Upgrade, status: StatusCode, code: &str) {
+    let Err(WsError::Http(response)) = upgrade else {
+        panic!("expected an HTTP WebSocket rejection");
+    };
+    assert_eq!(response.status(), status);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    let body: Value = serde_json::from_slice(response.body().as_deref().expect("HTTP body"))
+        .expect("decode HTTP rejection");
+    assert_eq!(body["success"], false);
+    assert_eq!(body["error_code"], code);
+    assert!(body["error_message"].is_string());
+    assert!(
+        body.as_object()
+            .expect("rejection object")
+            .contains_key("data")
+    );
+    assert!(body["data"].is_null());
+}
+
+pub(super) async fn next_message(socket: &mut ClientSocket) -> Message {
+    timeout(Duration::from_secs(3), socket.next())
+        .await
+        .expect("receive before deadline")
+        .expect("WebSocket message")
+        .expect("valid WebSocket message")
+}
+
+pub(super) async fn receive_close(socket: &mut ClientSocket) -> CloseCode {
+    let Message::Close(Some(close)) = next_message(socket).await else {
+        panic!("expected WebSocket close with code");
+    };
+    close.code
+}
+
+pub(super) async fn assert_ws_rejection(
+    socket: &mut ClientSocket,
+    input: Message,
+    request_id: Value,
+    action: Value,
+    error_code: &str,
+    close_code: CloseCode,
+) {
+    timeout(Duration::from_secs(3), socket.send(input))
+        .await
+        .expect("send before deadline")
+        .expect("send first message");
+    let Message::Binary(response) = next_message(socket).await else {
+        panic!("expected a binary command response");
+    };
+    assert_eq!(&response[..3], &[0x06, 0, 0]);
+    let json: Value = serde_json::from_slice(&response[3..]).expect("decode response");
+    assert_eq!(json["request_id"], request_id);
+    assert_eq!(json["action"], action);
+    assert_eq!(json["error_code"], error_code);
+    assert_eq!(json["success"], false);
+    assert!(json["data"].is_null());
+    assert!(
+        !response
+            .windows(b"test-only".len())
+            .any(|window| window == b"test-only")
+    );
+    assert_eq!(receive_close(socket).await, close_code);
+}

@@ -1,0 +1,92 @@
+use serde_json::json;
+use tempfile::tempdir;
+
+use super::support::{RunningRelay, relay};
+
+#[test]
+fn defaults_to_info_and_honors_the_log_threshold() {
+    let data = tempdir().expect("create test state directory");
+    let default = RunningRelay::start(&mut relay(data.path()));
+    assert_eq!(default.get("/healthz")["data"], json!({"status": "ok"}));
+    let default = default.stop();
+    assert!(String::from_utf8_lossy(&default.stderr).contains("[INFO]"));
+
+    let quiet = RunningRelay::start(relay(data.path()).env("LOG_LEVEL", "warn")).stop();
+    assert!(quiet.stderr.is_empty());
+}
+
+#[test]
+fn invalid_log_level_reports_only_a_fixed_diagnostic() {
+    let data = tempdir().expect("create test state directory");
+    let output = relay(data.path())
+        .env("LOG_LEVEL", "sensitive-invalid-value")
+        .env("GAME_SERVER_SECRET", "test-game-secret")
+        .env("MM_REGISTRATION_KEY", "test-registration-key")
+        .env("RUST_BACKTRACE", "full")
+        .output()
+        .expect("start Relay with invalid logging configuration");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim_end(),
+        "[ERROR] Invalid LOG_LEVEL. Expected debug, info, warn, or error."
+    );
+}
+
+#[test]
+fn direct_rooms_and_matchmaking_can_be_enabled_independently() {
+    let data = tempdir().expect("create test state directory");
+    let direct_only = RunningRelay::start(
+        relay(data.path())
+            .env("DIRECT_ROOMS_ENABLED", "true")
+            .env("MATCHMAKING_ENABLED", "false")
+            .env("ROOM_MAX_DURATION_SEC", "0"),
+    );
+    let discovery = direct_only.get("/api/protocols");
+    assert_eq!(discovery["data"]["direct_rooms_enabled"], true);
+    assert_eq!(discovery["data"]["matchmaking_enabled"], false);
+
+    let matchmaking_only = RunningRelay::start(
+        relay(data.path())
+            .env("DIRECT_ROOMS_ENABLED", "false")
+            .env("MATCHMAKING_ENABLED", "true")
+            .env("GAME_SERVER_SECRET", "test-only")
+            .env("CLIENT_HOST", "relay.example")
+            .env("CLIENT_PORT", "7788")
+            .env("PUBLIC_WS_SECURE", "true")
+            .env("GAME_ID", "demo")
+            .env("CONTROL_URL", "http://relay.example:9000")
+            .env("MM_REGISTER_URL", "https://matchmaking.example")
+            .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
+    );
+    assert_eq!(
+        matchmaking_only.get("/api/protocols"),
+        json!({
+            "success": true, "error_code": null, "error_message": null,
+            "data": {
+                "direct_rooms_enabled": false, "matchmaking_enabled": true,
+                "max_packet_size_bytes": 65536,
+                "protocols": [{
+                    "name": "ws", "path": "/ws", "port": 7788, "secure": true,
+                    "subprotocol": "relay.v1"
+                }]
+            }
+        })
+    );
+}
+
+#[test]
+fn startup_requires_matchmaking_credentials_only_when_enabled() {
+    let data = tempdir().expect("create test state directory");
+    let output = relay(data.path())
+        .env("MATCHMAKING_ENABLED", "true")
+        .env("CLIENT_HOST", "relay.example")
+        .output()
+        .expect("start Relay without a required credential");
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim_end(),
+        "[ERROR] GAME_SERVER_SECRET is required when MATCHMAKING_ENABLED=true."
+    );
+}
