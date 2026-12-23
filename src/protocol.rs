@@ -40,7 +40,7 @@ pub enum Action {
 }
 
 impl Action {
-    fn from_opcode(opcode: u8) -> Option<Self> {
+    pub(crate) fn from_opcode(opcode: u8) -> Option<Self> {
         Some(match opcode {
             0x01 => Self::AuthJoin,
             0x02 => Self::JoinDirectMaster,

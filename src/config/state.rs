@@ -12,6 +12,7 @@ use super::AdminConfig;
 
 const ADMIN_CONFIG_FILE: &str = "admin_config.json";
 const SERVER_ID_FILE: &str = "server_id";
+const ADMISSION_FILE: &str = "admission_paused";
 const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -48,6 +49,8 @@ pub struct ConfigStore {
     admin: AdminConfig,
     overrides: Map<String, Value>,
     server_id: Option<String>,
+    admission_paused: bool,
+    admission_revision: u64,
 }
 
 impl ConfigStore {
@@ -68,12 +71,36 @@ impl ConfigStore {
                 Ok(id)
             })
             .transpose()?;
+        let admission_paused = match read(&data_dir.join(ADMISSION_FILE))?.as_deref() {
+            None | Some(b"false") => false,
+            Some(b"true") => true,
+            Some(_) => return Err(StoreError::ReadFailed),
+        };
         Ok(Self {
             data_dir: data_dir.to_owned(),
             admin,
             overrides,
             server_id,
+            admission_paused,
+            admission_revision: 0,
         })
+    }
+
+    pub(crate) fn admission(&self) -> (bool, u64) {
+        (self.admission_paused, self.admission_revision)
+    }
+
+    pub(crate) fn save_admission(&mut self, paused: bool) -> Result<(), StoreError> {
+        if self.admission_paused != paused {
+            replace(
+                &self.data_dir,
+                ADMISSION_FILE,
+                if paused { b"true" } else { b"false" },
+            )?;
+            self.admission_paused = paused;
+        }
+        self.admission_revision = self.admission_revision.wrapping_add(1);
+        Ok(())
     }
 
     pub fn admin(&self) -> AdminConfig {
@@ -111,7 +138,7 @@ impl ConfigStore {
 }
 
 fn parse_patch(bytes: &[u8]) -> Result<Map<String, Value>, StoreError> {
-    if bytes.len() > MAX_CONFIG_BYTES {
+    if bytes.len() > MAX_CONFIG_BYTES || !within_depth_limit(bytes) {
         return Err(StoreError::InvalidPatch);
     }
     let mut json = serde_json::Deserializer::from_slice(bytes);
@@ -120,6 +147,36 @@ fn parse_patch(bytes: &[u8]) -> Result<Map<String, Value>, StoreError> {
         .map_err(|_| StoreError::InvalidPatch)?;
     json.end().map_err(|_| StoreError::InvalidPatch)?;
     Ok(patch)
+}
+
+fn within_depth_limit(bytes: &[u8]) -> bool {
+    let mut depth: usize = 0;
+    let mut quoted = false;
+    let mut escaped = false;
+    for &byte in bytes {
+        if quoted {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = false;
+            }
+        } else {
+            match byte {
+                b'"' => quoted = true,
+                b'{' | b'[' => {
+                    depth += 1;
+                    if depth > 64 {
+                        return false;
+                    }
+                }
+                b'}' | b']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    true
 }
 
 struct PatchVisitor;

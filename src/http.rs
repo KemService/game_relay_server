@@ -1,6 +1,9 @@
 //! HTTP endpoints for game clients.
 
 mod control;
+mod lifecycle;
+
+pub use lifecycle::Relay;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -29,7 +32,12 @@ use crate::transport::{SessionLimits, WebSocketTransport, run_peer};
 const WS_PATH: &str = "/ws";
 
 struct PublicState {
-    config: Config,
+    startup: crate::config::StartupConfig,
+    store: Mutex<crate::config::ConfigStore>,
+    lifecycle: Mutex<lifecycle::Lifecycle>,
+    sessions: tokio::sync::watch::Sender<()>,
+    admin_client: Option<reqwest::Client>,
+    registered: std::sync::atomic::AtomicBool,
     connections: Arc<Semaphore>,
     session: SessionLimits,
     rooms: RoomManager,
@@ -58,55 +66,86 @@ impl CreateWindow {
 
 /// Returns the name of an invalid capacity before it can reach Tokio.
 pub fn routers(config: Config) -> Result<(Router, Option<Router>), &'static str> {
-    let startup = &config.startup;
-    if !(1..=Semaphore::MAX_PERMITS).contains(&startup.max_connections) {
-        return Err("MAX_CONNECTIONS");
+    Relay::new(config).map(|relay| relay.routers())
+}
+
+impl Relay {
+    pub fn new(config: Config) -> Result<Self, &'static str> {
+        let startup = &config.startup;
+        if !(1..=Semaphore::MAX_PERMITS).contains(&startup.max_connections) {
+            return Err("MAX_CONNECTIONS");
+        }
+        if !(1..=Semaphore::MAX_PERMITS).contains(&startup.peer_outbound_queue_size) {
+            return Err("PEER_OUTBOUND_QUEUE_SIZE");
+        }
+        let connections = Arc::new(Semaphore::new(startup.max_connections));
+        let rooms = RoomManager::new(startup).map_err(|_| "ROOM_INBOX_SIZE")?;
+        let session = SessionLimits {
+            max_packet_size: startup.max_packet_size_bytes,
+            outbound_capacity: startup.peer_outbound_queue_size,
+            auth_timeout: startup.auth_timeout,
+            idle_timeout: startup.ws_idle_timeout,
+            ping_interval: startup.ws_ping_interval,
+            packets_per_sec: startup.max_packets_per_sec,
+            rate_limit_kick_after: startup.rate_limit_kick_after,
+            max_protocol_violations: startup.max_protocol_violations,
+        };
+        let admin_client = startup
+            .matchmaking
+            .as_ref()
+            .map(|_| crate::matchmaking::client())
+            .transpose()
+            .map_err(|_| "MM_REGISTER_URL")?;
+        rooms.set_draining(config.store.admission().0);
+        Ok(Self(Arc::new(PublicState {
+            startup: config.startup,
+            store: Mutex::new(config.store),
+            lifecycle: Mutex::default(),
+            sessions: tokio::sync::watch::channel(()).0,
+            admin_client,
+            registered: std::sync::atomic::AtomicBool::new(false),
+            connections,
+            session,
+            rooms,
+            creates: Mutex::new(CreateWindow {
+                started: Instant::now(),
+                requests: 0,
+            }),
+        })))
     }
-    if !(1..=Semaphore::MAX_PERMITS).contains(&startup.peer_outbound_queue_size) {
-        return Err("PEER_OUTBOUND_QUEUE_SIZE");
+
+    pub fn routers(&self) -> (Router, Option<Router>) {
+        let state = Arc::clone(&self.0);
+        let control = state
+            .startup
+            .matchmaking
+            .is_some()
+            .then(|| control::router(Arc::clone(&state)));
+        let public = Router::new()
+            .route("/healthz", get(health))
+            .route("/api/protocols", get(protocols))
+            .route(
+                "/api/rooms/direct",
+                post(create_direct).layer(DefaultBodyLimit::max(4096)),
+            )
+            .route(WS_PATH, get(websocket))
+            .fallback(|| async { error(StatusCode::NOT_FOUND, ErrorCode::InvalidRequest) })
+            .method_not_allowed_fallback(|| async {
+                error(StatusCode::METHOD_NOT_ALLOWED, ErrorCode::InvalidRequest)
+            })
+            .with_state(state);
+        (public, control)
     }
-    let connections = Arc::new(Semaphore::new(startup.max_connections));
-    let rooms = RoomManager::new(startup).map_err(|_| "ROOM_INBOX_SIZE")?;
-    let session = SessionLimits {
-        max_packet_size: startup.max_packet_size_bytes,
-        outbound_capacity: startup.peer_outbound_queue_size,
-        auth_timeout: startup.auth_timeout,
-        idle_timeout: startup.ws_idle_timeout,
-    };
-    let state = Arc::new(PublicState {
-        config,
-        connections,
-        session,
-        rooms,
-        creates: Mutex::new(CreateWindow {
-            started: Instant::now(),
-            requests: 0,
-        }),
-    });
-    let control = state
-        .config
-        .startup
-        .matchmaking
-        .is_some()
-        .then(|| control::router(Arc::clone(&state)));
-    let public = Router::new()
-        .route("/healthz", get(health))
-        .route("/api/protocols", get(protocols))
-        .route(
-            "/api/rooms/direct",
-            post(create_direct).layer(DefaultBodyLimit::max(4096)),
-        )
-        .route(WS_PATH, get(websocket))
-        .fallback(|| async { error(StatusCode::NOT_FOUND, ErrorCode::InvalidRequest) })
-        .method_not_allowed_fallback(|| async {
-            error(StatusCode::METHOD_NOT_ALLOWED, ErrorCode::InvalidRequest)
-        })
-        .with_state(state);
-    Ok((public, control))
 }
 
 async fn create_direct(State(state): State<Arc<PublicState>>, request: Request) -> Response {
-    let admin = state.config.store.admin();
+    if !state.rooms.is_running() {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorCode::ServiceUnavailable,
+        );
+    }
+    let admin = state.admin();
     if !admin.direct_rooms_enabled {
         return error(StatusCode::CONFLICT, ErrorCode::DirectRoomsDisabled);
     }
@@ -168,9 +207,9 @@ async fn health() -> Json<ApiResult<Health>> {
 }
 
 async fn protocols(State(state): State<Arc<PublicState>>) -> Json<ApiResult<Discovery>> {
-    let startup = &state.config.startup;
+    let startup = &state.startup;
     Json(ApiResult::success(Some(Discovery {
-        direct_rooms_enabled: state.config.store.admin().direct_rooms_enabled,
+        direct_rooms_enabled: state.admin().direct_rooms_enabled,
         matchmaking_enabled: startup.matchmaking.is_some(),
         max_packet_size_bytes: startup.max_packet_size_bytes,
         protocols: [Protocol {
@@ -188,6 +227,19 @@ async fn websocket(
     headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
+    let generation = {
+        let lifecycle = state
+            .lifecycle
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if lifecycle.shutting_down || !state.rooms.is_running() {
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::ServiceUnavailable,
+            );
+        }
+        state.sessions.subscribe()
+    };
     let Ok(upgrade) = upgrade else {
         return error(StatusCode::BAD_REQUEST, ErrorCode::InvalidRequest);
     };
@@ -195,7 +247,7 @@ async fn websocket(
     if upgrade.selected_protocol().is_none() {
         return error(StatusCode::BAD_REQUEST, ErrorCode::UnsupportedVersion);
     }
-    if !origin_allowed(&headers, &state.config.startup.ws_allowed_origins) {
+    if !origin_allowed(&headers, &state.startup.ws_allowed_origins) {
         return error(StatusCode::FORBIDDEN, ErrorCode::InvalidRequest);
     }
     let Ok(permit) = Arc::clone(&state.connections).try_acquire_owned() else {
@@ -214,8 +266,18 @@ async fn websocket(
         .max_write_buffer_size(max.max(125).saturating_add(14))
         .on_upgrade(move |socket| async move {
             let _permit = permit;
-            run_peer(WebSocketTransport(socket), limits, &state.rooms).await;
+            run_peer(WebSocketTransport(socket), limits, &state.rooms, generation).await;
         })
+}
+
+impl PublicState {
+    fn store(&self) -> std::sync::MutexGuard<'_, crate::config::ConfigStore> {
+        self.store.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn admin(&self) -> crate::config::AdminConfig {
+        self.store().admin()
+    }
 }
 
 fn origin_allowed(headers: &HeaderMap, policy: &AllowedOrigins) -> bool {

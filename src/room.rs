@@ -23,7 +23,7 @@ use tokio::{
 
 use crate::{
     config::{AdminConfig, StartupConfig},
-    protocol::{Action, CloseReason},
+    protocol::{Action, CloseReason, RelayTarget},
 };
 
 use actor::{Actor, Command};
@@ -92,6 +92,7 @@ pub enum RoomError {
     ModeNotAllowed,
     NotFound,
     TargetNotFound,
+    PacketTooLarge,
     Busy,
     Closed,
     Unavailable,
@@ -105,6 +106,7 @@ pub struct RoomManager {
     master_timeout: Duration,
     reconnect_grace: Duration,
     max_packet_size: usize,
+    pre_master_capacity: usize,
 }
 
 #[derive(Default)]
@@ -113,12 +115,14 @@ struct Registry {
     rooms: HashMap<RoomId, RoomHandle>,
     matches: HashMap<String, RoomId>,
     invites: HashMap<String, RoomId>,
+    started_invites: HashMap<String, RoomId>,
     master_tokens: HashMap<String, RoomId>,
     match_tokens: HashMap<String, (RoomId, Option<String>)>,
     reconnect_tokens: HashMap<String, (RoomId, PeerId)>,
     accepted: HashMap<String, AcceptedRecord>,
     counts: HashMap<RoomId, RoomCounts>,
     draining: bool,
+    stopped: bool,
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -168,6 +172,7 @@ impl RoomManager {
             master_timeout: config.master_join_timeout,
             reconnect_grace: config.reconnect_grace,
             max_packet_size: config.max_packet_size_bytes,
+            pre_master_capacity: config.pre_master_queue_size,
         })
     }
 
@@ -260,8 +265,13 @@ impl RoomManager {
             match_tokens,
             bots,
         } = reservation;
+        if registry.stopped {
+            return Err(RoomError::Unavailable);
+        }
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| RoomError::Unavailable)?;
-        if key.index(registry).contains_key(key.value()) {
+        if key.index(registry).contains_key(key.value())
+            || matches!(&key, Key::Invite(code) if registry.started_invites.contains_key(code))
+        {
             return Err(RoomError::AlreadyAllocated);
         }
         if master_token.as_ref().is_some_and(|token| {
@@ -318,7 +328,16 @@ impl RoomManager {
             bots,
             registry: Arc::downgrade(&self.registry),
         };
-        runtime.spawn(Actor::new(registration, mode, deadlines, self.max_packet_size).run(inbox));
+        runtime.spawn(
+            Actor::new(
+                registration,
+                mode,
+                deadlines,
+                self.max_packet_size,
+                self.pre_master_capacity,
+            )
+            .run(inbox),
+        );
         Ok(handle)
     }
 
@@ -330,6 +349,9 @@ impl RoomManager {
         response: AcceptedMatch,
     ) -> Result<AcceptedMatch, RoomError> {
         let mut registry = self.registry.lock().map_err(|_| RoomError::Unavailable)?;
+        if registry.stopped {
+            return Err(RoomError::Unavailable);
+        }
         let now = Instant::now();
         let Registry {
             accepted, rooms, ..
@@ -412,19 +434,57 @@ impl RoomManager {
             .draining = draining;
     }
 
+    pub(crate) fn is_running(&self) -> bool {
+        !self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .stopped
+    }
+
+    pub(crate) fn transition(&self, running: bool, reset: bool) -> Result<(), RoomError> {
+        let mut registry = self.registry.lock().map_err(|_| RoomError::Unavailable)?;
+        if (!running || reset) && !registry.rooms.is_empty() {
+            return Err(RoomError::Busy);
+        }
+        registry.stopped = !running;
+        if reset {
+            registry.accepted.clear();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn close_admission(&self) -> Vec<RoomHandle> {
+        let mut registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        registry.stopped = true;
+        registry.rooms.values().cloned().collect()
+    }
+
     pub fn counts(&self) -> RoomCounts {
+        self.health().0
+    }
+
+    pub(crate) fn health(&self) -> (RoomCounts, usize, bool) {
         let registry = self
             .registry
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        registry
+        let counts = registry
             .counts
             .values()
             .fold(RoomCounts::default(), |total, room| RoomCounts {
                 active_matches: total.active_matches + room.active_matches,
                 player_count: total.player_count + room.player_count,
                 bot_count: total.bot_count + room.bot_count,
-            })
+            });
+        (
+            counts,
+            registry.rooms.len(),
+            registry.draining || registry.stopped,
+        )
     }
 
     pub(crate) fn by_match_token(&self, token: &str) -> Option<(RoomHandle, String)> {
@@ -496,6 +556,19 @@ impl RoomManager {
         registry.rooms.get(registry.matches.get(match_id)?).cloned()
     }
 
+    pub(crate) fn guest_room(&self, code: &str) -> Result<RoomHandle, RoomError> {
+        let registry = self.registry.lock().map_err(|_| RoomError::Unavailable)?;
+        if registry.started_invites.contains_key(code) {
+            return Err(RoomError::MatchAlreadyStarted);
+        }
+        registry
+            .invites
+            .get(code)
+            .and_then(|id| registry.rooms.get(id))
+            .cloned()
+            .ok_or(RoomError::NotFound)
+    }
+
     pub fn by_invite_code(&self, invite_code: &str) -> Option<RoomHandle> {
         let registry = self.registry.lock().ok()?;
         registry
@@ -517,9 +590,22 @@ fn next_invite_code() -> Result<String, RoomError> {
 
 pub(crate) enum RoomControl {
     Start,
+    Close,
     RotateInvite,
-    Kick { target: PeerId, reason: String },
+    Kick {
+        target: PeerId,
+        reason: String,
+    },
     Lock(bool),
+    Chat {
+        target: Option<PeerId>,
+        message: String,
+    },
+    Relay {
+        action: Action,
+        target: RelayTarget,
+        payload: Bytes,
+    },
 }
 
 #[derive(serde::Serialize)]
@@ -589,7 +675,8 @@ impl Registration {
         for _ in 0..4 {
             let code = next_invite_code()?;
             let mut registry = registry.lock().map_err(|_| RoomError::Unavailable)?;
-            if registry.invites.contains_key(&code) {
+            if registry.invites.contains_key(&code) || registry.started_invites.contains_key(&code)
+            {
                 continue;
             }
             registry.invites.remove(old);
@@ -662,11 +749,12 @@ impl Registration {
         }
     }
     fn disable_invite(&self) {
-        if let Key::Invite(_) = self.key
+        if let Key::Invite(code) = &self.key
             && let Some(registry) = self.registry.upgrade()
         {
             let mut registry = registry.lock().unwrap_or_else(|error| error.into_inner());
             self.key.remove(&mut registry, self.id);
+            registry.started_invites.insert(code.clone(), self.id);
             if let Some(token) = &self.master_token {
                 registry.master_tokens.remove(token);
             }
@@ -679,6 +767,9 @@ impl Drop for Registration {
         if let Some(registry) = self.registry.upgrade() {
             let mut registry = registry.lock().unwrap_or_else(|error| error.into_inner());
             self.key.remove(&mut registry, self.id);
+            if let Key::Invite(code) = &self.key {
+                registry.started_invites.remove(code);
+            }
             registry.rooms.remove(&self.id);
             registry.counts.remove(&self.id);
             registry
@@ -806,6 +897,19 @@ impl RoomHandle {
         match self.request(|reply| Command::Close { reason, reply }).await {
             Ok(()) | Err(RoomError::Closed) => Ok(()),
             Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) async fn close_on_shutdown(&self) {
+        let reason = CloseReason::ServerShutdown;
+        let (reply, received) = oneshot::channel();
+        if self
+            .sender
+            .send(Command::Close { reason, reply })
+            .await
+            .is_ok()
+        {
+            let _ = received.await;
         }
     }
 

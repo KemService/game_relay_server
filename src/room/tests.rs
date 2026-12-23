@@ -243,6 +243,7 @@ fn manager() -> RoomManager {
         empty_timeout: Duration::from_secs(3),
         master_timeout: Duration::from_secs(2),
         reconnect_grace: Duration::from_secs(3),
+        pre_master_capacity: 128,
         max_packet_size: 4096,
     }
 }
@@ -595,4 +596,65 @@ async fn disabling_direct_creation_preserves_existing_admissions_and_matchmaking
         .await
         .is_ok()
     );
+}
+
+#[tokio::test]
+async fn slow_chat_recipient_does_not_block_other_peers() {
+    let rooms = manager();
+    let room = rooms
+        .allocate(AdminConfig::default(), direct("1-ABCD"))
+        .expect("room");
+    let (master, session, _, mut events) = wire_join(
+        &room,
+        Admission::DirectMaster {
+            join_token: "test-master-1-ABCD".into(),
+        },
+        Action::JoinDirectMaster,
+    )
+    .await;
+    let (quick, _, _, mut quick_events) =
+        wire_join(&room, guest("1-ABCD"), Action::JoinDirectGuest).await;
+    let (outbound, mut slow_events) = mpsc::channel(1);
+    let slow = room
+        .join_client(
+            guest("1-ABCD"),
+            outbound,
+            wire_request(Action::JoinDirectGuest, Arc::new(())),
+        )
+        .await
+        .expect("slow peer joins");
+    assert_eq!(events.try_recv().expect("quick peer joins")[0], 0x10);
+    assert_eq!(events.try_recv().expect("slow peer joins")[0], 0x10);
+    assert_eq!(quick_events.try_recv().expect("slow peer joins")[0], 0x10);
+
+    room.control(
+        master,
+        session,
+        RoomControl::Chat {
+            target: None,
+            message: "hello".into(),
+        },
+    )
+    .await
+    .expect("broadcast succeeds with full recipient queue");
+    assert_eq!(rooms.counts().player_count, 2);
+    assert_eq!(
+        room.snapshot().await.expect("room stays responsive").peers,
+        [master, quick]
+    );
+    let chat = quick_events.try_recv().expect("quick peer receives chat");
+    assert_eq!(chat[0], 0x27);
+    let event: Value = serde_json::from_slice(&chat[3..]).expect("chat event");
+    assert_eq!(event["data"]["sender_peer_id"], master.get());
+    let left = quick_events.try_recv().expect("quick peer sees disconnect");
+    let event: Value = serde_json::from_slice(&left[3..]).expect("leave event");
+    assert_eq!(event["data"]["peer_id"], slow.get());
+    assert_eq!(
+        slow_events.try_recv().expect("original join snapshot")[0],
+        0x06
+    );
+    assert!(matches!(
+        slow_events.try_recv(),
+        Err(mpsc::error::TryRecvError::Disconnected)
+    ));
 }

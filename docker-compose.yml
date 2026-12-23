@@ -1,0 +1,17 @@
+services:
+  game-relay-server:
+    build: .
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+      PUBLIC_LISTEN_ADDR: "0.0.0.0:7778"
+      CONTROL_LISTEN_ADDR: "0.0.0.0:9000"
+    ports:
+      - "${PUBLIC_PORT:-7778}:7778"
+    volumes:
+      - relay-data:/data
+    stop_grace_period: "${SHUTDOWN_GRACE_SEC:-10}s"
+
+volumes:
+  relay-data:

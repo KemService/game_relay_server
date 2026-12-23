@@ -1,0 +1,15 @@
+**
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/**
+!Dockerfile
+**/.env*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.crt
+**/*.cer
+**/*.dump
+**/*.dmp

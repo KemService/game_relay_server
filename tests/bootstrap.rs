@@ -926,3 +926,138 @@ async fn assert_ws_rejection(
     );
     assert_eq!(receive_close(socket).await, close_code);
 }
+
+#[tokio::test]
+async fn routes_chat_and_gameplay_with_authenticated_sender_ids() {
+    let data = tempdir().expect("create test state directory");
+    let server = RunningRelay::start(&mut relay(data.path()));
+    let (_, created) = post_direct(&server, r#"{"max_players":3}"#);
+    let created = &created["data"];
+    let open = || connect_ws(&server, Some("relay.v1"), None);
+    let (mut master, _) = open().await.expect("Master handshake");
+    let (mut guest, _) = open().await.expect("guest handshake");
+    let (mut observer, _) = open().await.expect("observer handshake");
+    let master_id = direct_reply(
+        &mut master,
+        ws_command(
+            0x02,
+            1,
+            json!({
+                "join_token": created["join_token"]
+            }),
+        ),
+    )
+    .await["data"]["peer_id"]
+        .as_u64()
+        .expect("Master ID");
+    let guest_id = direct_reply(
+        &mut guest,
+        ws_command(
+            0x03,
+            1,
+            json!({
+                "invite_code": created["invite_code"]
+            }),
+        ),
+    )
+    .await["data"]["peer_id"]
+        .as_u64()
+        .expect("guest ID");
+    room_event(&mut master, 0x10).await;
+    assert_eq!(
+        direct_reply(
+            &mut observer,
+            ws_command(
+                0x03,
+                1,
+                json!({
+                    "invite_code": created["invite_code"]
+                })
+            )
+        )
+        .await["success"],
+        true
+    );
+    room_event(&mut master, 0x10).await;
+    room_event(&mut guest, 0x10).await;
+
+    let reply = direct_reply(&mut guest, ws_command(0x25, 2, json!({"message":"lobby"}))).await;
+    assert_eq!(reply["request_id"], 2);
+    assert_eq!(reply["success"], true);
+    let chat = json!({"sender_peer_id":guest_id,"scope":"room","message":"lobby"});
+    assert_eq!(room_event(&mut master, 0x27).await, chat);
+    assert_eq!(room_event(&mut observer, 0x27).await, chat);
+
+    let reply = direct_reply(&mut guest, command(0x22, &[7])).await;
+    assert_eq!(reply["error_code"], "NOT_MASTER");
+    guest
+        .send(Message::Binary(vec![0x20, 0x12, 0x34, 0, 255, 17].into()))
+        .await
+        .expect("relay");
+    let mut expected = vec![0x20];
+    expected.extend((guest_id as u16).to_be_bytes());
+    expected.extend([0, 255, 17]);
+    assert_eq!(
+        next_message(&mut master).await,
+        Message::Binary(expected.into())
+    );
+
+    assert_eq!(
+        direct_reply(&mut master, ws_command(0x1D, 2, json!({}))).await["success"],
+        true
+    );
+    room_event(&mut master, 0x1E).await;
+    room_event(&mut guest, 0x1E).await;
+    room_event(&mut observer, 0x1E).await;
+    let reply = direct_reply(
+        &mut guest,
+        ws_command(
+            0x26,
+            4,
+            json!({
+                "target_peer_id": master_id, "message": "private"
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(reply["success"], true);
+    assert_eq!(
+        room_event(&mut master, 0x27).await,
+        json!({"sender_peer_id":guest_id,"scope":"private","message":"private"})
+    );
+    assert_eq!(
+        direct_reply(
+            &mut guest,
+            ws_command(
+                0x26,
+                5,
+                json!({
+                    "target_peer_id":guest_id, "message":"self"
+                })
+            )
+        )
+        .await["error_code"],
+        "TARGET_NOT_FOUND"
+    );
+    assert!(
+        timeout(Duration::from_millis(100), observer.next())
+            .await
+            .is_err()
+    );
+
+    let (mut late, _) = open().await.expect("late guest handshake");
+    assert_eq!(
+        direct_reply(
+            &mut late,
+            ws_command(
+                0x03,
+                1,
+                json!({
+                    "invite_code": created["invite_code"]
+                })
+            )
+        )
+        .await["error_code"],
+        "MATCH_ALREADY_STARTED"
+    );
+}
