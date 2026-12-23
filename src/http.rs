@@ -1,5 +1,6 @@
 //! HTTP endpoints for game clients.
 
+mod control;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -56,7 +57,7 @@ impl CreateWindow {
 }
 
 /// Returns the name of an invalid capacity before it can reach Tokio.
-pub fn public_router(config: Config) -> Result<Router, &'static str> {
+pub fn routers(config: Config) -> Result<(Router, Option<Router>), &'static str> {
     let startup = &config.startup;
     if !(1..=Semaphore::MAX_PERMITS).contains(&startup.max_connections) {
         return Err("MAX_CONNECTIONS");
@@ -82,7 +83,13 @@ pub fn public_router(config: Config) -> Result<Router, &'static str> {
             requests: 0,
         }),
     });
-    Ok(Router::new()
+    let control = state
+        .config
+        .startup
+        .matchmaking
+        .is_some()
+        .then(|| control::router(Arc::clone(&state)));
+    let public = Router::new()
         .route("/healthz", get(health))
         .route("/api/protocols", get(protocols))
         .route(
@@ -94,7 +101,8 @@ pub fn public_router(config: Config) -> Result<Router, &'static str> {
         .method_not_allowed_fallback(|| async {
             error(StatusCode::METHOD_NOT_ALLOWED, ErrorCode::InvalidRequest)
         })
-        .with_state(state))
+        .with_state(state);
+    Ok((public, control))
 }
 
 async fn create_direct(State(state): State<Arc<PublicState>>, request: Request) -> Response {

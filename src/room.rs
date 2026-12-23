@@ -79,6 +79,7 @@ pub struct RoomSnapshot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RoomError {
     ServerFull,
+    Draining,
     RoomFull,
     DirectRoomsDisabled,
     AlreadyAllocated,
@@ -99,6 +100,8 @@ pub struct RoomManager {
     registry: Arc<Mutex<Registry>>,
     inbox_size: usize,
     empty_timeout: Duration,
+    master_timeout: Duration,
+    reconnect_grace: Duration,
     max_packet_size: usize,
 }
 
@@ -109,6 +112,46 @@ struct Registry {
     matches: HashMap<String, RoomId>,
     invites: HashMap<String, RoomId>,
     master_tokens: HashMap<String, RoomId>,
+    match_tokens: HashMap<String, (RoomId, Option<String>)>,
+    reconnect_tokens: HashMap<String, (RoomId, PeerId)>,
+    accepted: HashMap<String, AcceptedRecord>,
+    counts: HashMap<RoomId, RoomCounts>,
+    draining: bool,
+}
+
+#[derive(Clone, serde::Serialize)]
+pub(crate) struct AcceptedMatch {
+    pub client_host: String,
+    pub client_port: u16,
+    pub token_ttl_seconds: u64,
+}
+
+struct AcceptedRecord {
+    room_id: RoomId,
+    until: Instant,
+    response: AcceptedMatch,
+}
+
+pub(crate) struct MatchMember {
+    pub player_id: Option<String>,
+    pub team: i64,
+    pub preferred: bool,
+    pub token: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RoomCounts {
+    pub active_matches: usize,
+    pub player_count: usize,
+    pub bot_count: usize,
+}
+
+struct Reservation {
+    key: Key,
+    mode: actor::Mode,
+    master_token: Option<String>,
+    match_tokens: HashMap<String, Option<String>>,
+    bots: usize,
 }
 
 impl RoomManager {
@@ -120,6 +163,8 @@ impl RoomManager {
             registry: Arc::default(),
             inbox_size: config.room_inbox_size,
             empty_timeout: config.room_empty_timeout,
+            master_timeout: config.master_join_timeout,
+            reconnect_grace: config.reconnect_grace,
             max_packet_size: config.max_packet_size_bytes,
         })
     }
@@ -129,7 +174,6 @@ impl RoomManager {
         admin: AdminConfig,
         allocation: Allocation,
     ) -> Result<RoomHandle, RoomError> {
-        let runtime = tokio::runtime::Handle::try_current().map_err(|_| RoomError::Unavailable)?;
         let (key, mode, master_token) = match allocation {
             Allocation::Direct {
                 invite_code,
@@ -177,51 +221,220 @@ impl RoomManager {
                 }
                 (
                     Key::Match(match_id),
-                    actor::Mode::Matchmaking { remaining, count },
+                    actor::Mode::Matchmaking {
+                        remaining: remaining.into_iter().map(|id| (id, 0)).collect(),
+                        count,
+                        preferred: None,
+                        master: None,
+                    },
                     None,
                 )
             }
         };
-        let (handle, registration, inbox, deadlines) = {
-            let mut registry = self.registry.lock().map_err(|_| RoomError::Unavailable)?;
-            if key.index(&registry).contains_key(key.value()) {
-                return Err(RoomError::AlreadyAllocated);
-            }
-            if master_token
-                .as_ref()
-                .is_some_and(|token| registry.master_tokens.contains_key(token))
-            {
-                return Err(RoomError::AlreadyAllocated);
-            }
-            if registry.rooms.len() >= admin.max_rooms {
-                return Err(RoomError::ServerFull);
-            }
-            let deadlines =
-                actor::Deadlines::new(Instant::now(), &mode, admin, self.empty_timeout)?;
-            let next_id = registry
-                .last_id
-                .checked_add(1)
-                .ok_or(RoomError::Unavailable)?;
-            let id = RoomId(next_id);
-            let (sender, inbox) = mpsc::channel(self.inbox_size);
-            let handle = RoomHandle { id, sender };
-            registry.last_id = next_id;
-            key.index_mut(&mut registry)
-                .insert(key.value().to_owned(), id);
-            registry.rooms.insert(id, handle.clone());
-            if let Some(token) = &master_token {
-                registry.master_tokens.insert(token.clone(), id);
-            }
-            let registration = Registration {
-                id,
+        let mut registry = self.registry.lock().map_err(|_| RoomError::Unavailable)?;
+        self.reserve(
+            &mut registry,
+            admin,
+            Reservation {
                 key,
+                mode,
                 master_token,
-                registry: Arc::downgrade(&self.registry),
-            };
-            (handle, registration, inbox, deadlines)
+                match_tokens: HashMap::new(),
+                bots: 0,
+            },
+        )
+    }
+
+    fn reserve(
+        &self,
+        registry: &mut Registry,
+        admin: AdminConfig,
+        reservation: Reservation,
+    ) -> Result<RoomHandle, RoomError> {
+        let Reservation {
+            key,
+            mode,
+            master_token,
+            match_tokens,
+            bots,
+        } = reservation;
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| RoomError::Unavailable)?;
+        if key.index(registry).contains_key(key.value()) {
+            return Err(RoomError::AlreadyAllocated);
+        }
+        if master_token.as_ref().is_some_and(|token| {
+            registry.master_tokens.contains_key(token) || registry.match_tokens.contains_key(token)
+        }) || match_tokens.keys().any(|token| {
+            registry.master_tokens.contains_key(token) || registry.match_tokens.contains_key(token)
+        }) {
+            return Err(RoomError::AlreadyAllocated);
+        }
+        if registry.rooms.len() >= admin.max_rooms {
+            return Err(RoomError::ServerFull);
+        }
+        let deadlines = actor::Deadlines::new(
+            Instant::now(),
+            &mode,
+            admin,
+            self.empty_timeout,
+            self.master_timeout,
+            self.reconnect_grace,
+        )?;
+        let next_id = registry
+            .last_id
+            .checked_add(1)
+            .ok_or(RoomError::Unavailable)?;
+        let id = RoomId(next_id);
+        let (sender, inbox) = mpsc::channel(self.inbox_size);
+        let handle = RoomHandle { id, sender };
+        registry.last_id = next_id;
+        key.index_mut(registry).insert(key.value().to_owned(), id);
+        registry.rooms.insert(id, handle.clone());
+        if let Some(token) = &master_token {
+            registry.master_tokens.insert(token.clone(), id);
+        }
+        let player_tokens = match_tokens
+            .iter()
+            .filter_map(|(token, player)| {
+                player
+                    .as_ref()
+                    .map(|player| (player.clone(), token.clone()))
+            })
+            .collect();
+        let token_keys = match_tokens.keys().cloned().collect();
+        registry.match_tokens.extend(
+            match_tokens
+                .into_iter()
+                .map(|(token, player)| (token, (id, player))),
+        );
+        let registration = Registration {
+            id,
+            key,
+            master_token,
+            match_tokens: token_keys,
+            player_tokens,
+            bots,
+            registry: Arc::downgrade(&self.registry),
         };
         runtime.spawn(Actor::new(registration, mode, deadlines, self.max_packet_size).run(inbox));
         Ok(handle)
+    }
+
+    pub(crate) fn accept_match(
+        &self,
+        admin: AdminConfig,
+        match_id: String,
+        members: Vec<MatchMember>,
+        response: AcceptedMatch,
+    ) -> Result<AcceptedMatch, RoomError> {
+        let mut registry = self.registry.lock().map_err(|_| RoomError::Unavailable)?;
+        let now = Instant::now();
+        let Registry {
+            accepted, rooms, ..
+        } = &mut *registry;
+        accepted.retain(|_, record| now < record.until || rooms.contains_key(&record.room_id));
+        if let Some(record) = accepted.get(&match_id) {
+            return Ok(record.response.clone());
+        }
+        if registry.draining {
+            return Err(RoomError::Draining);
+        }
+        if registry.rooms.len() >= admin.max_rooms {
+            return Err(RoomError::ServerFull);
+        }
+        if registry.accepted.len() >= admin.max_rooms.saturating_mul(4).max(1024) {
+            return Err(RoomError::Unavailable);
+        }
+        let mut remaining = HashMap::new();
+        let mut match_tokens = HashMap::new();
+        let mut preferred = None;
+        let mut bots = 0;
+        for member in members {
+            if let Some(id) = &member.player_id {
+                if remaining.insert(id.clone(), member.team).is_some()
+                    || (member.preferred && preferred.replace(id.clone()).is_some())
+                {
+                    return Err(RoomError::InvalidAllocation);
+                }
+            } else {
+                bots += 1;
+            }
+            if match_tokens
+                .insert(member.token, member.player_id)
+                .is_some()
+            {
+                return Err(RoomError::InvalidAllocation);
+            }
+        }
+        let count = remaining.len();
+        if count == 0 || count > usize::from(admin.room_max_players) {
+            return Err(RoomError::InvalidAllocation);
+        }
+        let retention = Duration::from_secs(
+            admin
+                .matchmaking_join_token_ttl_sec
+                .max(admin.matchmaking_match_start_timeout_sec),
+        );
+        let until = now.checked_add(retention).ok_or(RoomError::Unavailable)?;
+        let room = self.reserve(
+            &mut registry,
+            admin,
+            Reservation {
+                key: Key::Match(match_id.clone()),
+                mode: actor::Mode::Matchmaking {
+                    remaining,
+                    count,
+                    preferred,
+                    master: None,
+                },
+                master_token: None,
+                match_tokens,
+                bots,
+            },
+        )?;
+        registry.accepted.insert(
+            match_id,
+            AcceptedRecord {
+                room_id: room.id(),
+                until,
+                response: response.clone(),
+            },
+        );
+        Ok(response)
+    }
+
+    pub fn set_draining(&self, draining: bool) {
+        self.registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .draining = draining;
+    }
+
+    pub fn counts(&self) -> RoomCounts {
+        let registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        registry
+            .counts
+            .values()
+            .fold(RoomCounts::default(), |total, room| RoomCounts {
+                active_matches: total.active_matches + room.active_matches,
+                player_count: total.player_count + room.player_count,
+                bot_count: total.bot_count + room.bot_count,
+            })
+    }
+
+    pub(crate) fn by_match_token(&self, token: &str) -> Option<(RoomHandle, String)> {
+        let registry = self.registry.lock().ok()?;
+        let (room, player) = registry.match_tokens.get(token)?;
+        Some((registry.rooms.get(room)?.clone(), player.as_ref()?.clone()))
+    }
+
+    pub(crate) fn by_reconnect_token(&self, token: &str) -> Option<(RoomHandle, PeerId)> {
+        let registry = self.registry.lock().ok()?;
+        let (id, peer) = registry.reconnect_tokens.get(token)?;
+        Some((registry.rooms.get(id)?.clone(), *peer))
     }
 
     pub(crate) fn create_direct(
@@ -308,6 +521,7 @@ pub(crate) struct CreatedDirect {
 pub(crate) struct JoinRequest {
     pub action: Action,
     pub request_id: std::num::NonZeroU32,
+    pub session: Arc<()>,
 }
 
 enum Key {
@@ -348,10 +562,58 @@ struct Registration {
     id: RoomId,
     key: Key,
     master_token: Option<String>,
+    match_tokens: Vec<String>,
+    player_tokens: HashMap<String, String>,
+    bots: usize,
     registry: Weak<Mutex<Registry>>,
 }
 
 impl Registration {
+    fn publish_reconnect(
+        &self, peer: PeerId, previous: Option<&str>, current: &str,
+        send: impl FnOnce() -> Result<(), RoomError>,
+    ) -> Result<(), RoomError> {
+        let registry = self.registry.upgrade().ok_or(RoomError::Unavailable)?;
+        let mut registry = registry.lock().map_err(|_| RoomError::Unavailable)?;
+        if registry.reconnect_tokens.contains_key(current) {
+            return Err(RoomError::Unavailable);
+        }
+        send()?;
+        if let Some(previous) = previous {
+            registry.reconnect_tokens.remove(previous);
+        }
+        registry.reconnect_tokens.insert(current.to_owned(), (self.id, peer));
+        Ok(())
+    }
+
+    fn revoke_reconnect(&self, token: &str) {
+        if let Some(registry) = self.registry.upgrade() {
+            registry.lock().unwrap_or_else(|error| error.into_inner()).reconnect_tokens.remove(token);
+        }
+    }
+    fn consume_player_token(&mut self, player: &str) {
+        if let Some(token) = self.player_tokens.remove(player)
+            && let Some(registry) = self.registry.upgrade()
+        {
+            let mut registry = registry.lock().unwrap_or_else(|error| error.into_inner());
+            if let Some((_, player)) = registry.match_tokens.get_mut(&token) {
+                *player = None;
+            }
+        }
+    }
+    fn update_counts(&self, players: usize) {
+        if let Some(registry) = self.registry.upgrade() {
+            let mut registry = registry.lock().unwrap_or_else(|error| error.into_inner());
+            registry.counts.insert(
+                self.id,
+                RoomCounts {
+                    active_matches: 1,
+                    player_count: players,
+                    bot_count: self.bots,
+                },
+            );
+        }
+    }
     fn consume_master_token(&mut self) {
         if let Some(token) = self.master_token.take()
             && let Some(registry) = self.registry.upgrade()
@@ -379,6 +641,11 @@ impl Drop for Registration {
             let mut registry = registry.lock().unwrap_or_else(|error| error.into_inner());
             self.key.remove(&mut registry, self.id);
             registry.rooms.remove(&self.id);
+            registry.counts.remove(&self.id);
+            registry.reconnect_tokens.retain(|_, (room, _)| *room != self.id);
+            for token in &self.match_tokens {
+                registry.match_tokens.remove(token);
+            }
         }
     }
 }
@@ -411,6 +678,12 @@ impl RoomHandle {
         self.join_inner(admission, outbound, Some(request)).await
     }
 
+    pub(crate) async fn reconnect(
+        &self, peer: PeerId, token: String, outbound: mpsc::Sender<Bytes>, request: JoinRequest,
+    ) -> Result<PeerId, RoomError> {
+        self.request(|reply| Command::Reconnect { peer, token, outbound, request, reply }).await?
+    }
+
     async fn join_inner(
         &self,
         admission: Admission,
@@ -430,11 +703,11 @@ impl RoomHandle {
         self.request(|reply| Command::Leave { peer, reply }).await
     }
 
-    pub(crate) async fn disconnect(&self, peer: PeerId) {
+    pub(crate) async fn disconnect(&self, peer: PeerId, session: Arc<()>, permanent: bool) {
         let (reply, received) = oneshot::channel();
         if self
             .sender
-            .send(Command::Leave { peer, reply })
+            .send(Command::Disconnect { peer, session, permanent, reply })
             .await
             .is_ok()
         {

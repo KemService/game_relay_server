@@ -2,11 +2,104 @@ use super::*;
 use serde_json::Value;
 use tokio::sync::Barrier;
 
+#[tokio::test(start_paused = true)]
+async fn accept_replay_keeps_original_ttl_and_drain_only_blocks_new_matches() {
+    let rooms = manager();
+    let admin = AdminConfig {
+        max_rooms: 1,
+        matchmaking_join_token_ttl_sec: 3,
+        matchmaking_match_start_timeout_sec: 10,
+        ..AdminConfig::default()
+    };
+    let roster = |suffix| {
+        vec![
+            MatchMember {
+                player_id: Some("first".into()),
+                team: 0,
+                preferred: true,
+                token: format!("first-{suffix}"),
+            },
+            MatchMember {
+                player_id: Some("second".into()),
+                team: 1,
+                preferred: false,
+                token: format!("second-{suffix}"),
+            },
+            MatchMember {
+                player_id: None,
+                team: 0,
+                preferred: false,
+                token: format!("bot-{suffix}"),
+            },
+        ]
+    };
+    let response = |ttl| AcceptedMatch {
+        client_host: "relay.example".into(),
+        client_port: 7778,
+        token_ttl_seconds: ttl,
+    };
+    rooms
+        .accept_match(admin, "match-1".into(), roster(1), response(3))
+        .expect("accept first match");
+    let room = rooms.by_match_id("match-1").expect("lookup match");
+    assert_eq!(rooms.counts(), RoomCounts::default());
+    let (first_room, first) = rooms.by_match_token("first-1").expect("first token");
+    assert_eq!(first_room.id(), room.id());
+    assert!(rooms.by_match_token("bot-1").is_none());
+    let (outbound, _receiver) = mpsc::channel(1);
+    rooms.set_draining(true);
+    room.join(player(&first), outbound)
+        .await
+        .expect("join while draining");
+    assert_eq!(
+        rooms.counts(),
+        RoomCounts {
+            active_matches: 1,
+            player_count: 1,
+            bot_count: 1
+        }
+    );
+    assert!(rooms.by_match_token("first-1").is_none());
+    tokio::time::advance(Duration::from_secs(2)).await;
+    let replay = rooms
+        .accept_match(admin, "match-1".into(), roster(2), response(99))
+        .expect("replay while draining");
+    assert_eq!(replay.token_ttl_seconds, 3);
+    assert!(rooms.by_match_token("second-2").is_none());
+    assert!(matches!(
+        rooms.accept_match(admin, "match-2".into(), roster(2), response(3)),
+        Err(RoomError::Draining)
+    ));
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(
+        room.snapshot().await.expect("closed snapshot").stage,
+        RoomStage::Closed
+    );
+    assert!(rooms.by_match_token("second-1").is_none());
+    assert_eq!(rooms.counts(), RoomCounts::default());
+    assert_eq!(rooms.reserved_rooms(), 0);
+    assert_eq!(
+        rooms
+            .accept_match(admin, "match-1".into(), roster(2), response(99))
+            .expect("replay closed room")
+            .token_ttl_seconds,
+        3
+    );
+    rooms.set_draining(false);
+    assert!(
+        rooms
+            .accept_match(admin, "match-2".into(), roster(2), response(3))
+            .is_ok()
+    );
+}
+
 fn manager() -> RoomManager {
     RoomManager {
         registry: Arc::default(),
         inbox_size: 8,
         empty_timeout: Duration::from_secs(3),
+        master_timeout: Duration::from_secs(2),
+        reconnect_grace: Duration::from_secs(3),
         max_packet_size: 4096,
     }
 }

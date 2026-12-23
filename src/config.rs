@@ -120,17 +120,15 @@ impl StartupConfig {
             Some(_) => return Err(ConfigError::Invalid("DATA_DIR")),
         };
         let client_host = optional("CLIENT_HOST")?;
-        if client_host
-            .as_deref()
-            .is_some_and(|host| host.parse::<IpAddr>().is_err() && Host::parse(host).is_err())
-        {
+        if client_host.as_deref().is_some_and(|host| {
+            host.len() > 255 || (host.parse::<IpAddr>().is_err() && Host::parse(host).is_err())
+        }) {
             return Err(ConfigError::Invalid("CLIENT_HOST"));
         }
         let game_server_secret = optional("GAME_SERVER_SECRET")?;
-        if game_server_secret
-            .as_deref()
-            .is_some_and(|secret| !secret.bytes().all(|byte| byte.is_ascii_graphic()))
-        {
+        if game_server_secret.as_deref().is_some_and(|secret| {
+            secret.len() > 4096 || !secret.bytes().all(|byte| byte.is_ascii_graphic())
+        }) {
             return Err(ConfigError::Invalid("GAME_SERVER_SECRET"));
         }
         let matchmaking = if parsed("MATCHMAKING_ENABLED", false)? {

@@ -3,7 +3,7 @@ mod matchmaking;
 use std::process::ExitCode;
 
 use game_relay_server::config::{Config, ConfigError};
-use game_relay_server::http::public_router;
+use game_relay_server::http::routers;
 use game_relay_server::logging::{Level, Logger};
 use tokio::net::TcpListener;
 
@@ -18,8 +18,9 @@ async fn main() -> ExitCode {
     };
     let logger = Logger::new(config.startup.log_level);
     let address = config.startup.public_listen_addr;
-    let router = match public_router(config) {
-        Ok(router) => router,
+    let control_address = config.startup.control_listen_addr;
+    let (public, control) = match routers(config) {
+        Ok(routers) => routers,
         Err(field) => {
             logger.log_config_error(&ConfigError::Invalid(field));
             return ExitCode::FAILURE;
@@ -30,9 +31,26 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
+    let control = if let Some(router) = control {
+        let Ok(listener) = TcpListener::bind(control_address).await else {
+            logger.log(Level::Error, "Could not bind CONTROL_LISTEN_ADDR.");
+            return ExitCode::FAILURE;
+        };
+        Some((listener, router))
+    } else {
+        None
+    };
     logger.log(Level::Info, "Relay public listener ready.");
-    if axum::serve(listener, router).await.is_err() {
-        logger.log(Level::Error, "Relay public listener failed.");
+    let result = if let Some((control_listener, control_router)) = control {
+        tokio::select! {
+            result = async { axum::serve(listener, public).await } => result,
+            result = async { axum::serve(control_listener, control_router).await } => result,
+        }
+    } else {
+        axum::serve(listener, public).await
+    };
+    if result.is_err() {
+        logger.log(Level::Error, "Relay listener failed.");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS

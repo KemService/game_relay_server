@@ -219,6 +219,16 @@ async fn authenticate(
         request_id: Some(request_id),
     };
     let (room, admission, missing) = match (action, data) {
+        (Action::AuthJoin, Command::Join { join_token }) => {
+            let (room, player_id) = rooms
+                .by_match_token(&join_token)
+                .ok_or_else(|| reject(ErrorCode::InvalidToken))?;
+            (
+                Some(room),
+                Admission::Matchmaking { player_id },
+                ErrorCode::InvalidToken,
+            )
+        }
         (Action::JoinDirectMaster, Command::Join { join_token }) => (
             rooms.by_master_token(&join_token),
             Admission::DirectMaster { join_token },
