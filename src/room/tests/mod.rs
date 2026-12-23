@@ -16,6 +16,8 @@ use super::RoomManager;
 fn manager() -> RoomManager {
     RoomManager {
         registry: Arc::default(),
+        max_players: 500,
+        max_bots: 500,
         inbox_size: 8,
         empty_timeout: Duration::from_secs(3),
         master_timeout: Duration::from_secs(2),

@@ -54,6 +54,7 @@ pub(in crate::room) struct Registration {
     pub(in crate::room) master_token: Option<String>,
     pub(super) match_tokens: Vec<String>,
     pub(super) player_tokens: HashMap<String, String>,
+    pub(super) players: usize,
     pub(super) bots: usize,
     pub(super) registry: Weak<Mutex<Registry>>,
 }
@@ -163,6 +164,8 @@ impl Drop for Registration {
                 registry.started_invites.remove(code);
             }
             registry.rooms.remove(&self.id);
+            registry.reserved_players -= self.players;
+            registry.reserved_bots -= self.bots;
             registry.counts.remove(&self.id);
             registry
                 .reconnect_tokens

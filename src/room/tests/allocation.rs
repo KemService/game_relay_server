@@ -6,13 +6,17 @@ use crate::config::AdminConfig;
 use crate::protocol::CloseReason;
 use crate::room::{AcceptedMatch, Admission, MatchMember, RoomCounts, RoomError, RoomStage};
 
-use super::{direct, manager, matchmaking, player};
+use super::{RoomManager, direct, manager, matchmaking, player};
 
 #[tokio::test(start_paused = true)]
 async fn accept_replay_keeps_original_ttl_and_drain_only_blocks_new_matches() {
-    let rooms = manager();
+    let rooms = RoomManager {
+        max_players: 3,
+        max_bots: 1,
+        ..manager()
+    };
     let admin = AdminConfig {
-        max_rooms: 1,
+        max_rooms: 2,
         matchmaking_join_token_ttl_sec: 3,
         matchmaking_match_start_timeout_sec: 10,
         ..AdminConfig::default()
@@ -49,6 +53,12 @@ async fn accept_replay_keeps_original_ttl_and_drain_only_blocks_new_matches() {
         .expect("accept first match");
     let room = rooms.by_match_id("match-1").expect("lookup match");
     assert_eq!(rooms.counts(), RoomCounts::default());
+    let mut second = roster(2);
+    second.remove(1);
+    assert!(matches!(
+        rooms.accept_match(admin, "match-2".into(), second, response(3)),
+        Err(RoomError::ServerFull)
+    ));
     let (first_room, first) = rooms.by_match_token("first-1").expect("first token");
     assert_eq!(first_room.id(), room.id());
     assert!(rooms.by_match_token("bot-1").is_none());
@@ -100,10 +110,13 @@ async fn accept_replay_keeps_original_ttl_and_drain_only_blocks_new_matches() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn both_flows_compete_for_the_same_reserved_slot() {
-    let rooms = manager();
+async fn both_flows_compete_for_the_same_reserved_player_slots() {
+    let rooms = RoomManager {
+        max_players: 2,
+        ..manager()
+    };
     let admin = AdminConfig {
-        max_rooms: 1,
+        room_max_players: 2,
         ..AdminConfig::default()
     };
     let barrier = Arc::new(Barrier::new(2));

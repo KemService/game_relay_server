@@ -25,6 +25,8 @@ pub(super) use registration::{Key, Registration};
 #[derive(Clone)]
 pub struct RoomManager {
     registry: Arc<Mutex<Registry>>,
+    max_players: usize,
+    max_bots: usize,
     inbox_size: usize,
     empty_timeout: Duration,
     master_timeout: Duration,
@@ -45,6 +47,8 @@ struct Registry {
     reconnect_tokens: HashMap<String, (RoomId, PeerId)>,
     accepted: HashMap<String, AcceptedRecord>,
     counts: HashMap<RoomId, RoomCounts>,
+    reserved_players: usize,
+    reserved_bots: usize,
     draining: bool,
     stopped: bool,
 }
@@ -55,6 +59,13 @@ struct AcceptedRecord {
     response: AcceptedMatch,
 }
 
+pub(crate) struct RoomHealth {
+    pub counts: RoomCounts,
+    pub reserved_rooms: usize,
+    pub players_full: bool,
+    pub draining: bool,
+}
+
 impl RoomManager {
     pub fn new(config: &StartupConfig) -> Result<Self, RoomError> {
         if !(1..=Semaphore::MAX_PERMITS).contains(&config.room_inbox_size) {
@@ -62,6 +73,8 @@ impl RoomManager {
         }
         Ok(Self {
             registry: Arc::default(),
+            max_players: config.max_players,
+            max_bots: config.max_bots,
             inbox_size: config.room_inbox_size,
             empty_timeout: config.room_empty_timeout,
             master_timeout: config.master_join_timeout,
@@ -108,10 +121,10 @@ impl RoomManager {
     }
 
     pub fn counts(&self) -> RoomCounts {
-        self.health().0
+        self.health().counts
     }
 
-    pub(crate) fn health(&self) -> (RoomCounts, usize, bool) {
+    pub(crate) fn health(&self) -> RoomHealth {
         let registry = self
             .registry
             .lock()
@@ -124,11 +137,12 @@ impl RoomManager {
                 player_count: total.player_count + room.player_count,
                 bot_count: total.bot_count + room.bot_count,
             });
-        (
+        RoomHealth {
             counts,
-            registry.rooms.len(),
-            registry.draining || registry.stopped,
-        )
+            reserved_rooms: registry.rooms.len(),
+            players_full: registry.reserved_players >= self.max_players,
+            draining: registry.draining || registry.stopped,
+        }
     }
 
     pub(crate) fn by_match_token(&self, token: &str) -> Option<(RoomHandle, String)> {

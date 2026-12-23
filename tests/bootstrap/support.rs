@@ -136,6 +136,22 @@ pub(super) fn post_json(
     body: &str,
     bearer: Option<&str>,
 ) -> (String, Value) {
+    request_json("POST", address, path, body, bearer)
+}
+
+pub(super) fn get_control(server: &RunningRelay, path: &str, bearer: &str) -> Value {
+    let (headers, payload) = request_json("GET", server.control, path, "", Some(bearer));
+    assert!(headers.starts_with("HTTP/1.1 200 "));
+    payload
+}
+
+fn request_json(
+    method: &str,
+    address: SocketAddr,
+    path: &str,
+    body: &str,
+    bearer: Option<&str>,
+) -> (String, Value) {
     let limit = Some(Duration::from_secs(2));
     let mut connection =
         TcpStream::connect_timeout(&address, Duration::from_secs(2)).expect("connect to HTTP");
@@ -149,7 +165,7 @@ pub(super) fn post_json(
         format!("Authorization: Bearer {token}\r\n")
     });
     let request = format!(
-        "POST {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{auth}\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{auth}\r\n{body}",
         body.len()
     );
     connection

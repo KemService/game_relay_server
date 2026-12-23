@@ -145,24 +145,28 @@ struct Health {
     player_count: usize,
     bot_count: usize,
     max_matches: usize,
+    max_players: usize,
+    max_bots: usize,
     status: &'static str,
 }
 
 async fn health(State(state): State<Arc<PublicState>>) -> Json<Envelope<Health>> {
     let max_matches = state.admin().max_rooms;
-    let (counts, reserved, draining) = state.rooms.health();
+    let health = state.rooms.health();
     Json(Envelope {
         success: true,
         code: "OK",
         message: "Healthy",
         data: Some(Health {
-            active_matches: counts.active_matches,
-            player_count: counts.player_count,
-            bot_count: counts.bot_count,
+            active_matches: health.counts.active_matches,
+            player_count: health.counts.player_count,
+            bot_count: health.counts.bot_count,
             max_matches,
-            status: if draining {
+            max_players: state.startup.max_players,
+            max_bots: state.startup.max_bots,
+            status: if health.draining {
                 "DRAINING"
-            } else if reserved >= max_matches {
+            } else if health.reserved_rooms >= max_matches || health.players_full {
                 "FULL"
             } else {
                 "READY"

@@ -132,6 +132,20 @@ impl RoomManager {
         if registry.rooms.len() >= admin.max_rooms {
             return Err(RoomError::ServerFull);
         }
+        let players = match &mode {
+            actor::Mode::Direct { limit, .. } => usize::from(limit.get()),
+            actor::Mode::Matchmaking { count, .. } => *count,
+        };
+        let reserved_players = registry
+            .reserved_players
+            .checked_add(players)
+            .filter(|&total| total <= self.max_players)
+            .ok_or(RoomError::ServerFull)?;
+        let reserved_bots = registry
+            .reserved_bots
+            .checked_add(bots)
+            .filter(|&total| total <= self.max_bots)
+            .ok_or(RoomError::ServerFull)?;
         let deadlines = actor::Deadlines::new(
             Instant::now(),
             &mode,
@@ -148,6 +162,8 @@ impl RoomManager {
         let (sender, inbox) = mpsc::channel(self.inbox_size);
         let handle = RoomHandle::new(id, sender);
         registry.last_id = next_id;
+        registry.reserved_players = reserved_players;
+        registry.reserved_bots = reserved_bots;
         key.index_mut(registry).insert(key.value().to_owned(), id);
         registry.rooms.insert(id, handle.clone());
         if let Some(token) = &master_token {
@@ -173,6 +189,7 @@ impl RoomManager {
             master_token,
             match_tokens: token_keys,
             player_tokens,
+            players,
             bots,
             registry: Arc::downgrade(&self.registry),
         };

@@ -3,8 +3,8 @@ use tempfile::tempdir;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use super::support::{
-    RunningRelay, assert_ws_rejection, command, connect_ws, direct_reply, post_direct, post_json,
-    relay,
+    RunningRelay, assert_ws_rejection, command, connect_ws, direct_reply, get_control, post_direct,
+    post_json, relay,
 };
 
 #[tokio::test]
@@ -22,7 +22,9 @@ async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
             .env("CONTROL_URL", "http://relay.example:9000")
             .env("MM_REGISTER_URL", "http://matchmaking.example")
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43)))
-            .env("MAX_ROOMS", "1"),
+            .env("MAX_ROOMS", "10")
+            .env("MAX_PLAYERS", "2")
+            .env("MAX_BOTS", "1"),
     );
     let mut request = json!({
         "match_id":"match-1", "game_id":"demo", "mode":"solo",
@@ -66,10 +68,22 @@ async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
         accepted
     );
     request["match_id"] = json!("match-2");
+    request["players"][1]["join_token"] = json!("second-preferred-token");
+    request["players"][2]["join_token"] = json!("second-bot-token");
     let (headers, full) = post_json(server.control, PATH, &request.to_string(), Some(SECRET));
     assert!(headers.starts_with("HTTP/1.1 409 "));
     assert_eq!(full["code"], "SERVER_FULL");
-    assert_eq!(post_direct(&server, "{}").1["error_code"], "SERVER_FULL");
+    assert_eq!(
+        post_direct(&server, r#"{"max_players":1}"#).1["error_code"],
+        "SERVER_FULL"
+    );
+    assert_eq!(
+        get_control(&server, "/internal/health", SECRET)["data"],
+        json!({
+            "active_matches":0, "max_matches":10, "player_count":0, "max_players":2,
+            "bot_count":0, "max_bots":1, "status":"FULL"
+        })
+    );
 
     let join = |opcode, token: &str| {
         command(
@@ -117,6 +131,13 @@ async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
     assert_eq!(started["data"]["room_id"], waiting["data"]["room_id"]);
     assert_eq!(started["data"]["master_peer_id"], 2);
     assert_eq!(started["data"]["stage"], "in_match");
+    assert_eq!(
+        get_control(&server, "/internal/health", SECRET)["data"],
+        json!({
+            "active_matches":1, "max_matches":10, "player_count":2, "max_players":2,
+            "bot_count":1, "max_bots":1, "status":"FULL"
+        })
+    );
     assert_eq!(
         started["data"]["players"]
             .as_array()
