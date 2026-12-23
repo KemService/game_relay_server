@@ -1,6 +1,25 @@
-use std::{path::Path, process::Command};
+use std::{
+    io::{Read, Write},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    path::Path,
+    process::{Child, Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
 use tempfile::tempdir;
+use tokio::{net::TcpStream as AsyncTcpStream, time::timeout};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{
+        Error as WsError, Message,
+        client::IntoClientRequest,
+        http::{HeaderValue, StatusCode, header},
+        protocol::frame::coding::CloseCode,
+    },
+};
 
 fn relay(data_dir: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_game_relay_server"));
@@ -11,17 +30,12 @@ fn relay(data_dir: &Path) -> Command {
 #[test]
 fn defaults_to_info_and_honors_the_log_threshold() {
     let data = tempdir().expect("create test state directory");
-    let default = relay(data.path())
-        .output()
-        .expect("start Relay with defaults");
-    assert!(default.status.success());
+    let default = RunningRelay::start(&mut relay(data.path()));
+    assert_eq!(default.get("/healthz")["data"], json!({"status": "ok"}));
+    let default = default.stop();
     assert!(String::from_utf8_lossy(&default.stderr).contains("[INFO]"));
 
-    let quiet = relay(data.path())
-        .env("LOG_LEVEL", "warn")
-        .output()
-        .expect("start Relay with warn logging");
-    assert!(quiet.status.success());
+    let quiet = RunningRelay::start(relay(data.path()).env("LOG_LEVEL", "warn")).stop();
     assert!(quiet.stderr.is_empty());
 }
 
@@ -47,26 +61,122 @@ fn invalid_log_level_reports_only_a_fixed_diagnostic() {
 #[test]
 fn direct_rooms_and_matchmaking_can_be_enabled_independently() {
     let data = tempdir().expect("create test state directory");
-    let direct_only = relay(data.path())
-        .env("DIRECT_ROOMS_ENABLED", "true")
-        .env("MATCHMAKING_ENABLED", "false")
-        .env("ROOM_MAX_DURATION_SEC", "0")
-        .output()
-        .expect("start Relay with direct rooms only");
-    assert!(direct_only.status.success());
+    let direct_only = RunningRelay::start(
+        relay(data.path())
+            .env("DIRECT_ROOMS_ENABLED", "true")
+            .env("MATCHMAKING_ENABLED", "false")
+            .env("ROOM_MAX_DURATION_SEC", "0"),
+    );
+    let discovery = direct_only.get("/api/protocols");
+    assert_eq!(discovery["data"]["direct_rooms_enabled"], true);
+    assert_eq!(discovery["data"]["matchmaking_enabled"], false);
 
-    let matchmaking_only = relay(data.path())
-        .env("DIRECT_ROOMS_ENABLED", "false")
-        .env("MATCHMAKING_ENABLED", "true")
-        .env("GAME_SERVER_SECRET", "test-only")
-        .env("CLIENT_HOST", "relay.example")
-        .env("GAME_ID", "demo")
-        .env("CONTROL_URL", "http://relay.example:9000")
-        .env("MM_REGISTER_URL", "https://matchmaking.example")
-        .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43)))
-        .output()
-        .expect("start Relay with Matchmaking only");
-    assert!(matchmaking_only.status.success());
+    let matchmaking_only = RunningRelay::start(
+        relay(data.path())
+            .env("DIRECT_ROOMS_ENABLED", "false")
+            .env("MATCHMAKING_ENABLED", "true")
+            .env("GAME_SERVER_SECRET", "test-only")
+            .env("CLIENT_HOST", "relay.example")
+            .env("CLIENT_PORT", "7788")
+            .env("PUBLIC_WS_SECURE", "true")
+            .env("GAME_ID", "demo")
+            .env("CONTROL_URL", "http://relay.example:9000")
+            .env("MM_REGISTER_URL", "https://matchmaking.example")
+            .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
+    );
+    assert_eq!(
+        matchmaking_only.get("/api/protocols"),
+        json!({
+            "success": true, "error_code": null, "error_message": null,
+            "data": {
+                "direct_rooms_enabled": false, "matchmaking_enabled": true,
+                "max_packet_size_bytes": 65536,
+                "protocols": [{
+                    "name": "ws", "path": "/ws", "port": 7788, "secure": true,
+                    "subprotocol": "relay.v1"
+                }]
+            }
+        })
+    );
+}
+
+struct RunningRelay {
+    child: Option<Child>,
+    address: SocketAddr,
+}
+
+impl RunningRelay {
+    fn start(command: &mut Command) -> Self {
+        let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve local port");
+        let address = reservation.local_addr().expect("read local address");
+        command
+            .env("PUBLIC_LISTEN_ADDR", address.to_string())
+            .env("TOKIO_WORKER_THREADS", "2")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        drop(reservation);
+        let child = command.spawn().expect("start Relay");
+        let mut server = Self {
+            child: Some(child),
+            address,
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let exited = server
+                .child
+                .as_mut()
+                .expect("Relay child")
+                .try_wait()
+                .expect("check Relay");
+            assert!(exited.is_none(), "Relay exited before listening");
+            if TcpStream::connect_timeout(&address, Duration::from_millis(50)).is_ok() {
+                return server;
+            }
+            assert!(Instant::now() < deadline, "Relay did not start listening");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn get(&self, route: &str) -> Value {
+        let mut connection = TcpStream::connect_timeout(&self.address, Duration::from_secs(2))
+            .expect("connect to Relay public HTTP");
+        connection
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .expect("set read timeout");
+        connection
+            .set_write_timeout(Some(Duration::from_secs(2)))
+            .expect("set write timeout");
+        write!(
+            connection,
+            "GET {route} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            self.address
+        )
+        .expect("send public HTTP request");
+        let mut response = String::new();
+        connection
+            .read_to_string(&mut response)
+            .expect("read public HTTP response");
+        let (headers, body) = response
+            .split_once("\r\n\r\n")
+            .expect("split HTTP response");
+        assert!(headers.starts_with("HTTP/1.1 200 "));
+        serde_json::from_str(body).expect("decode public JSON response")
+    }
+
+    fn stop(mut self) -> Output {
+        let mut child = self.child.take().expect("Relay child");
+        child.kill().expect("stop Relay");
+        child.wait_with_output().expect("collect Relay output")
+    }
+}
+
+impl Drop for RunningRelay {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 #[test]
@@ -82,4 +192,235 @@ fn startup_requires_matchmaking_credentials_only_when_enabled() {
         String::from_utf8_lossy(&output.stderr).trim_end(),
         "[ERROR] GAME_SERVER_SECRET is required when MATCHMAKING_ENABLED=true."
     );
+}
+
+#[tokio::test]
+async fn websocket_checks_subprotocol_and_origin_before_upgrade() {
+    let data = tempdir().expect("create test state directory");
+    let server =
+        RunningRelay::start(relay(data.path()).env("WS_ALLOWED_ORIGINS", "https://game.example"));
+    for protocol in [None, Some("relay.v2"), Some("Relay.v1")] {
+        assert_upgrade_rejected(
+            connect_ws(&server, protocol, Some("https://game.example")).await,
+            StatusCode::BAD_REQUEST,
+            "UNSUPPORTED_VERSION",
+        );
+    }
+    assert_upgrade_rejected(
+        connect_ws(&server, Some("relay.v1"), Some("https://other.example")).await,
+        StatusCode::FORBIDDEN,
+        "INVALID_REQUEST",
+    );
+
+    let (mut socket, response) = connect_ws(
+        &server,
+        Some("relay.v2, relay.v1"),
+        Some("https://game.example"),
+    )
+    .await
+    .expect("select a supported offered subprotocol");
+    assert_eq!(response.status(), StatusCode::SWITCHING_PROTOCOLS);
+    assert_eq!(
+        response.headers()[header::SEC_WEBSOCKET_PROTOCOL],
+        "relay.v1"
+    );
+    assert_ws_rejection(
+        &mut socket,
+        command(
+            0x04,
+            br#"{"request_id":17,"data":{"reconnect_token":"test-only"}}"#,
+        ),
+        json!(17),
+        json!("RECONNECT"),
+        "SERVICE_UNAVAILABLE",
+        CloseCode::Policy,
+    )
+    .await;
+    assert_upgrade_rejected(
+        connect_ws(&server, None, Some("https://game.example")).await,
+        StatusCode::BAD_REQUEST,
+        "UNSUPPORTED_VERSION",
+    );
+}
+
+#[tokio::test]
+async fn websocket_limits_connections_and_releases_slots_on_auth_timeout() {
+    let data = tempdir().expect("create test state directory");
+    let server = RunningRelay::start(
+        relay(data.path())
+            .env("MAX_CONNECTIONS", "1")
+            .env("AUTH_TIMEOUT_SEC", "1"),
+    );
+    let (mut socket, _) = connect_ws(&server, Some("relay.v1"), None)
+        .await
+        .expect("open first connection");
+    assert_upgrade_rejected(
+        connect_ws(&server, Some("relay.v1"), None).await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "SERVICE_UNAVAILABLE",
+    );
+    assert_eq!(receive_close(&mut socket).await, CloseCode::Policy);
+    timeout(Duration::from_secs(3), async {
+        loop {
+            match connect_ws(&server, Some("relay.v1"), None).await {
+                Ok(_) => break,
+                Err(WsError::Http(response))
+                    if response.status() == StatusCode::SERVICE_UNAVAILABLE =>
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(error) => panic!("unexpected WebSocket failure: {error}"),
+            }
+        }
+    })
+    .await
+    .expect("release connection slot");
+}
+
+#[tokio::test]
+async fn websocket_rejects_invalid_and_oversized_first_messages() {
+    let data = tempdir().expect("create test state directory");
+    let server = RunningRelay::start(
+        relay(data.path())
+            .env("MAX_PACKET_SIZE_BYTES", "256")
+            .env("PEER_OUTBOUND_QUEUE_SIZE", "1"),
+    );
+    let cases = [
+        (
+            Message::text("unexpected"),
+            json!(null),
+            json!(null),
+            "INVALID_FRAME",
+            CloseCode::Policy,
+        ),
+        (
+            Message::binary(vec![0; 257]),
+            json!(null),
+            json!(null),
+            "PACKET_TOO_LARGE",
+            CloseCode::Size,
+        ),
+        (
+            command(0x04, br#"{"request_id":22,"data":{}}"#),
+            json!(22),
+            json!("RECONNECT"),
+            "INVALID_REQUEST",
+            CloseCode::Policy,
+        ),
+        (
+            command(0x1D, br#"{"request_id":23,"data":{}}"#),
+            json!(23),
+            json!("START_MATCH"),
+            "NOT_AUTHENTICATED",
+            CloseCode::Policy,
+        ),
+    ];
+    for (message, id, action, code, close) in cases {
+        let (mut socket, _) = connect_ws(&server, Some("relay.v1"), None)
+            .await
+            .expect("upgrade WebSocket");
+        assert_ws_rejection(&mut socket, message, id, action, code, close).await;
+    }
+}
+
+fn command(opcode: u8, payload: &[u8]) -> Message {
+    Message::binary([&[opcode, 0, 0], payload].concat())
+}
+
+type ClientSocket = WebSocketStream<MaybeTlsStream<AsyncTcpStream>>;
+type Upgrade = Result<
+    (
+        ClientSocket,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    WsError,
+>;
+
+async fn connect_ws(
+    server: &RunningRelay,
+    subprotocol: Option<&str>,
+    origin: Option<&str>,
+) -> Upgrade {
+    let mut request = format!("ws://{}/ws", server.address)
+        .into_client_request()
+        .expect("build WebSocket request");
+    if let Some(subprotocol) = subprotocol {
+        request.headers_mut().insert(
+            header::SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_str(subprotocol).expect("subprotocol header"),
+        );
+    }
+    if let Some(origin) = origin {
+        request.headers_mut().insert(
+            header::ORIGIN,
+            HeaderValue::from_str(origin).expect("Origin header"),
+        );
+    }
+    timeout(Duration::from_secs(3), connect_async(request))
+        .await
+        .expect("finish WebSocket handshake before deadline")
+}
+
+fn assert_upgrade_rejected(upgrade: Upgrade, status: StatusCode, code: &str) {
+    let Err(WsError::Http(response)) = upgrade else {
+        panic!("expected an HTTP WebSocket rejection");
+    };
+    assert_eq!(response.status(), status);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    let body: Value = serde_json::from_slice(response.body().as_deref().expect("HTTP body"))
+        .expect("decode HTTP rejection");
+    assert_eq!(body["success"], false);
+    assert_eq!(body["error_code"], code);
+    assert!(body["error_message"].is_string());
+    assert!(
+        body.as_object()
+            .expect("rejection object")
+            .contains_key("data")
+    );
+    assert!(body["data"].is_null());
+}
+
+async fn next_message(socket: &mut ClientSocket) -> Message {
+    timeout(Duration::from_secs(3), socket.next())
+        .await
+        .expect("receive before deadline")
+        .expect("WebSocket message")
+        .expect("valid WebSocket message")
+}
+
+async fn receive_close(socket: &mut ClientSocket) -> CloseCode {
+    let Message::Close(Some(close)) = next_message(socket).await else {
+        panic!("expected WebSocket close with code");
+    };
+    close.code
+}
+
+async fn assert_ws_rejection(
+    socket: &mut ClientSocket,
+    input: Message,
+    request_id: Value,
+    action: Value,
+    error_code: &str,
+    close_code: CloseCode,
+) {
+    timeout(Duration::from_secs(3), socket.send(input))
+        .await
+        .expect("send before deadline")
+        .expect("send first message");
+    let Message::Binary(response) = next_message(socket).await else {
+        panic!("expected a binary command response");
+    };
+    assert_eq!(&response[..3], &[0x06, 0, 0]);
+    let json: Value = serde_json::from_slice(&response[3..]).expect("decode response");
+    assert_eq!(json["request_id"], request_id);
+    assert_eq!(json["action"], action);
+    assert_eq!(json["error_code"], error_code);
+    assert_eq!(json["success"], false);
+    assert!(json["data"].is_null());
+    assert!(
+        !response
+            .windows(b"test-only".len())
+            .any(|window| window == b"test-only")
+    );
+    assert_eq!(receive_close(socket).await, close_code);
 }
