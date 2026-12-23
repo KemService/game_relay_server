@@ -1,0 +1,344 @@
+use std::{
+    collections::{BTreeMap, HashSet},
+    future::pending,
+    num::NonZeroU16,
+    time::Duration,
+};
+
+use bytes::Bytes;
+use tokio::{
+    sync::{mpsc, oneshot},
+    time::{Instant, sleep_until},
+};
+
+use crate::{
+    config::AdminConfig,
+    protocol::{CloseReason, Event, encode_event},
+};
+
+use super::{Admission, Key, PeerId, Registration, RoomError, RoomSnapshot, RoomStage};
+
+pub(super) enum Mode {
+    Direct {
+        limit: NonZeroU16,
+        master: Option<PeerId>,
+    },
+    Matchmaking {
+        remaining: HashSet<String>,
+        count: usize,
+    },
+}
+
+pub(super) enum Command {
+    Join {
+        admission: Admission,
+        outbound: mpsc::Sender<Bytes>,
+        reply: oneshot::Sender<Result<PeerId, RoomError>>,
+    },
+    Leave {
+        peer: PeerId,
+        reply: oneshot::Sender<()>,
+    },
+    Start {
+        peer: PeerId,
+        reply: oneshot::Sender<Result<Instant, RoomError>>,
+    },
+    Snapshot(oneshot::Sender<RoomSnapshot>),
+    Close {
+        reason: CloseReason,
+        reply: oneshot::Sender<()>,
+    },
+}
+
+pub(super) struct Deadlines {
+    join_at: Option<Instant>,
+    start_at: Option<Instant>,
+    max_duration_at: Option<Instant>,
+    empty_at: Option<Instant>,
+    direct_start_delay: Duration,
+    max_duration: Option<Duration>,
+    empty_delay: Duration,
+}
+
+impl Deadlines {
+    pub(super) fn new(
+        now: Instant,
+        mode: &Mode,
+        admin: AdminConfig,
+        empty_delay: Duration,
+    ) -> Result<Self, RoomError> {
+        let (join, start) = match mode {
+            Mode::Direct { .. } => (admin.direct_master_join_timeout_sec, None),
+            Mode::Matchmaking { .. } => (
+                admin.matchmaking_join_token_ttl_sec,
+                Some(until(
+                    now,
+                    Duration::from_secs(admin.matchmaking_match_start_timeout_sec),
+                )?),
+            ),
+        };
+        let direct_start_delay = Duration::from_secs(admin.direct_match_start_timeout_sec);
+        let max_duration = (admin.room_max_duration_sec != 0)
+            .then(|| Duration::from_secs(admin.room_max_duration_sec));
+        until(now, direct_start_delay)?;
+        if let Some(duration) = max_duration {
+            until(now, duration)?;
+        }
+        until(now, empty_delay)?;
+        Ok(Self {
+            join_at: Some(until(now, Duration::from_secs(join))?),
+            start_at: start,
+            max_duration_at: None,
+            empty_at: None,
+            direct_start_delay,
+            max_duration,
+            empty_delay,
+        })
+    }
+
+    fn next(&self) -> Option<(Instant, CloseReason)> {
+        [
+            (self.join_at, CloseReason::JoinTimeout),
+            (self.start_at, CloseReason::StartTimeout),
+            (self.max_duration_at, CloseReason::MaxDuration),
+            (self.empty_at, CloseReason::EmptyTimeout),
+        ]
+        .into_iter()
+        .filter_map(|(at, reason)| at.map(|at| (at, reason)))
+        .min_by_key(|(at, _)| *at)
+    }
+
+    fn match_end(&self, now: Instant) -> Result<Option<Instant>, RoomError> {
+        self.max_duration
+            .map(|duration| until(now, duration))
+            .transpose()
+    }
+}
+
+fn until(now: Instant, delay: Duration) -> Result<Instant, RoomError> {
+    if delay.is_zero() {
+        return Err(RoomError::InvalidAllocation);
+    }
+    now.checked_add(delay).ok_or(RoomError::InvalidAllocation)
+}
+
+pub(super) struct Actor {
+    registration: Registration,
+    mode: Mode,
+    stage: RoomStage,
+    deadlines: Deadlines,
+    peers: BTreeMap<PeerId, mpsc::Sender<Bytes>>,
+    last_peer_id: u16,
+    started_at: Option<Instant>,
+    max_packet_size: usize,
+}
+
+impl Actor {
+    pub(super) fn new(
+        registration: Registration,
+        mode: Mode,
+        deadlines: Deadlines,
+        max_packet_size: usize,
+    ) -> Self {
+        Self {
+            registration,
+            mode,
+            stage: RoomStage::WaitingForFirstJoin,
+            deadlines,
+            peers: BTreeMap::new(),
+            last_peer_id: 0,
+            started_at: None,
+            max_packet_size,
+        }
+    }
+
+    pub(super) async fn run(mut self, mut inbox: mpsc::Receiver<Command>) {
+        let (reason, close_reply, expired_command) = loop {
+            let next = self.deadlines.next();
+            let command = tokio::select! {
+                biased;
+                reason = wait_until(next) => break (reason, None, None),
+                command = inbox.recv() => command,
+            };
+            let now = Instant::now();
+            if let Some((deadline, reason)) = self.deadlines.next()
+                && now >= deadline
+            {
+                break (reason, None, command);
+            }
+            match command {
+                Some(Command::Join {
+                    admission,
+                    outbound,
+                    reply,
+                }) => {
+                    if !reply.is_closed() {
+                        let _ = reply.send(self.join(admission, outbound, now));
+                    }
+                }
+                Some(Command::Leave { peer, reply }) => {
+                    if let Some(reason) = self.leave(peer, now) {
+                        break (reason, Some(reply), None);
+                    }
+                    let _ = reply.send(());
+                }
+                Some(Command::Start { peer, reply }) => {
+                    if !reply.is_closed() {
+                        let _ = reply.send(self.start(peer, now));
+                    }
+                }
+                Some(Command::Snapshot(reply)) => {
+                    let _ = reply.send(RoomSnapshot {
+                        stage: self.stage,
+                        peers: self.peers.keys().copied().collect(),
+                        started_at: self.started_at,
+                    });
+                }
+                Some(Command::Close { reason, reply }) => break (reason, Some(reply), None),
+                None => break (CloseReason::ServerShutdown, None, None),
+            }
+        };
+
+        let Self {
+            registration,
+            peers,
+            max_packet_size,
+            ..
+        } = self;
+        // Remove the room from every index before notifying peers or callers.
+        drop(registration);
+        if let Ok(packet) = encode_event(&Event::RoomClosed { reason }, max_packet_size) {
+            for outbound in peers.values() {
+                let _ = outbound.try_send(packet.clone());
+            }
+        }
+        drop(peers);
+        drop(expired_command);
+        drop(inbox);
+        if let Some(reply) = close_reply {
+            let _ = reply.send(());
+        }
+    }
+
+    fn join(
+        &mut self,
+        admission: Admission,
+        outbound: mpsc::Sender<Bytes>,
+        now: Instant,
+    ) -> Result<PeerId, RoomError> {
+        if self.stage == RoomStage::InMatch {
+            return Err(RoomError::MatchAlreadyStarted);
+        }
+        if outbound.is_closed() {
+            return Err(RoomError::InvalidAdmission);
+        }
+        let peer = self
+            .last_peer_id
+            .checked_add(1)
+            .and_then(PeerId::new)
+            .ok_or(RoomError::RoomFull)?;
+        let mut auto_start = None;
+        match (&mut self.mode, admission) {
+            (Mode::Direct { master, .. }, Admission::DirectMaster)
+                if self.stage == RoomStage::WaitingForFirstJoin =>
+            {
+                let start_at = until(now, self.deadlines.direct_start_delay)?;
+                *master = Some(peer);
+                self.deadlines.join_at = None;
+                self.deadlines.start_at = Some(start_at);
+            }
+            (Mode::Direct { limit, master }, Admission::DirectGuest { invite_code }) => {
+                let Key::Invite(code) = &self.registration.key else {
+                    return Err(RoomError::InvalidAdmission);
+                };
+                if *code != invite_code {
+                    return Err(RoomError::InvalidAdmission);
+                }
+                if self.stage == RoomStage::WaitingForFirstJoin {
+                    return Err(RoomError::RoomNotReady);
+                }
+                if self.peers.len() >= usize::from(limit.get()) {
+                    return Err(RoomError::RoomFull);
+                }
+                if master.is_none() {
+                    *master = Some(peer);
+                }
+            }
+            (Mode::Matchmaking { remaining, count }, Admission::Matchmaking { player_id }) => {
+                if !remaining.contains(&player_id) {
+                    return Err(RoomError::InvalidAdmission);
+                }
+                if self.peers.len() + 1 == *count {
+                    auto_start = Some(self.deadlines.match_end(now)?);
+                }
+                // The actor is the sole owner of the roster's remaining admissions.
+                remaining.remove(&player_id);
+            }
+            _ => return Err(RoomError::InvalidAdmission),
+        }
+
+        self.peers.insert(peer, outbound);
+        self.last_peer_id = peer.get();
+        self.stage = RoomStage::Lobby;
+        self.deadlines.empty_at = None;
+        if let Some(end) = auto_start {
+            self.begin_match(now, end);
+        }
+        Ok(peer)
+    }
+
+    fn start(&mut self, peer: PeerId, now: Instant) -> Result<Instant, RoomError> {
+        let Mode::Direct { master, .. } = self.mode else {
+            return Err(RoomError::ModeNotAllowed);
+        };
+        if master != Some(peer) {
+            return Err(RoomError::NotMaster);
+        }
+        if let Some(started_at) = self.started_at {
+            return Ok(started_at);
+        }
+
+        let end = self.deadlines.match_end(now)?;
+        self.begin_match(now, end);
+        Ok(now)
+    }
+
+    fn begin_match(&mut self, now: Instant, end: Option<Instant>) {
+        self.registration.disable_invite();
+        self.deadlines.join_at = None;
+        self.deadlines.start_at = None;
+        self.deadlines.max_duration_at = end;
+        self.stage = RoomStage::InMatch;
+        self.started_at = Some(now);
+    }
+
+    fn leave(&mut self, peer: PeerId, now: Instant) -> Option<CloseReason> {
+        self.peers.remove(&peer)?;
+        match &mut self.mode {
+            Mode::Direct { master, .. } if *master == Some(peer) => {
+                *master = self.peers.keys().next().copied();
+            }
+            Mode::Matchmaking { .. } if self.stage == RoomStage::Lobby => {
+                return Some(CloseReason::StartTimeout);
+            }
+            _ => {}
+        }
+        if self.peers.is_empty() {
+            match until(now, self.deadlines.empty_delay) {
+                Ok(deadline) => self.deadlines.empty_at = Some(deadline),
+                Err(_) => return Some(CloseReason::EmptyTimeout),
+            }
+        }
+        None
+    }
+}
+
+async fn wait_until(next: Option<(Instant, CloseReason)>) -> CloseReason {
+    match next {
+        Some((deadline, reason)) => {
+            sleep_until(deadline).await;
+            reason
+        }
+        None => pending().await,
+    }
+}

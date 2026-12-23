@@ -1,5 +1,4 @@
 mod matchmaking;
-mod room;
 
 use std::process::ExitCode;
 
