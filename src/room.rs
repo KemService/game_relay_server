@@ -86,10 +86,12 @@ pub enum RoomError {
     InvalidAllocation,
     InvalidAdmission,
     RoomNotReady,
+    RoomLocked,
     MatchAlreadyStarted,
     NotMaster,
     ModeNotAllowed,
     NotFound,
+    TargetNotFound,
     Busy,
     Closed,
     Unavailable,
@@ -446,14 +448,7 @@ impl RoomManager {
             return Err(RoomError::DirectRoomsDisabled);
         }
         for _ in 0..4 {
-            let sequence = INVITE_SEQUENCE
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-                    value.checked_add(1)
-                })
-                .map_err(|_| RoomError::Unavailable)?
-                + 1;
-            let invite_code =
-                crate::credentials::invite_code(sequence).map_err(|_| RoomError::Unavailable)?;
+            let invite_code = next_invite_code()?;
             let join_token = crate::credentials::token().map_err(|_| RoomError::Unavailable)?;
             let allocation = Allocation::Direct {
                 invite_code: invite_code.clone(),
@@ -508,6 +503,23 @@ impl RoomManager {
             .get(registry.invites.get(invite_code)?)
             .cloned()
     }
+}
+
+fn next_invite_code() -> Result<String, RoomError> {
+    let sequence = INVITE_SEQUENCE
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            value.checked_add(1)
+        })
+        .map_err(|_| RoomError::Unavailable)?
+        + 1;
+    crate::credentials::invite_code(sequence).map_err(|_| RoomError::Unavailable)
+}
+
+pub(crate) enum RoomControl {
+    Start,
+    RotateInvite,
+    Kick { target: PeerId, reason: String },
+    Lock(bool),
 }
 
 #[derive(serde::Serialize)]
@@ -569,8 +581,29 @@ struct Registration {
 }
 
 impl Registration {
+    fn rotate_invite(&mut self) -> Result<String, RoomError> {
+        let Key::Invite(old) = &mut self.key else {
+            return Err(RoomError::ModeNotAllowed);
+        };
+        let registry = self.registry.upgrade().ok_or(RoomError::Unavailable)?;
+        for _ in 0..4 {
+            let code = next_invite_code()?;
+            let mut registry = registry.lock().map_err(|_| RoomError::Unavailable)?;
+            if registry.invites.contains_key(&code) {
+                continue;
+            }
+            registry.invites.remove(old);
+            registry.invites.insert(code.clone(), self.id);
+            *old = code.clone();
+            return Ok(code);
+        }
+        Err(RoomError::Unavailable)
+    }
     fn publish_reconnect(
-        &self, peer: PeerId, previous: Option<&str>, current: &str,
+        &self,
+        peer: PeerId,
+        previous: Option<&str>,
+        current: &str,
         send: impl FnOnce() -> Result<(), RoomError>,
     ) -> Result<(), RoomError> {
         let registry = self.registry.upgrade().ok_or(RoomError::Unavailable)?;
@@ -582,13 +615,19 @@ impl Registration {
         if let Some(previous) = previous {
             registry.reconnect_tokens.remove(previous);
         }
-        registry.reconnect_tokens.insert(current.to_owned(), (self.id, peer));
+        registry
+            .reconnect_tokens
+            .insert(current.to_owned(), (self.id, peer));
         Ok(())
     }
 
     fn revoke_reconnect(&self, token: &str) {
         if let Some(registry) = self.registry.upgrade() {
-            registry.lock().unwrap_or_else(|error| error.into_inner()).reconnect_tokens.remove(token);
+            registry
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .reconnect_tokens
+                .remove(token);
         }
     }
     fn consume_player_token(&mut self, player: &str) {
@@ -642,7 +681,9 @@ impl Drop for Registration {
             self.key.remove(&mut registry, self.id);
             registry.rooms.remove(&self.id);
             registry.counts.remove(&self.id);
-            registry.reconnect_tokens.retain(|_, (room, _)| *room != self.id);
+            registry
+                .reconnect_tokens
+                .retain(|_, (room, _)| *room != self.id);
             for token in &self.match_tokens {
                 registry.match_tokens.remove(token);
             }
@@ -679,9 +720,35 @@ impl RoomHandle {
     }
 
     pub(crate) async fn reconnect(
-        &self, peer: PeerId, token: String, outbound: mpsc::Sender<Bytes>, request: JoinRequest,
+        &self,
+        peer: PeerId,
+        token: String,
+        outbound: mpsc::Sender<Bytes>,
+        request: JoinRequest,
     ) -> Result<PeerId, RoomError> {
-        self.request(|reply| Command::Reconnect { peer, token, outbound, request, reply }).await?
+        self.request(|reply| Command::Reconnect {
+            peer,
+            token,
+            outbound,
+            request,
+            reply,
+        })
+        .await?
+    }
+
+    pub(crate) async fn control(
+        &self,
+        peer: PeerId,
+        session: Arc<()>,
+        control: RoomControl,
+    ) -> Result<Option<serde_json::Value>, RoomError> {
+        self.request(|reply| Command::Control {
+            peer,
+            session,
+            control,
+            reply,
+        })
+        .await?
     }
 
     async fn join_inner(
@@ -707,7 +774,12 @@ impl RoomHandle {
         let (reply, received) = oneshot::channel();
         if self
             .sender
-            .send(Command::Disconnect { peer, session, permanent, reply })
+            .send(Command::Disconnect {
+                peer,
+                session,
+                permanent,
+                reply,
+            })
             .await
             .is_ok()
         {

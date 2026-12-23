@@ -241,7 +241,7 @@ async fn websocket_checks_subprotocol_and_origin_before_upgrade() {
         ),
         json!(17),
         json!("RECONNECT"),
-        "SERVICE_UNAVAILABLE",
+        "INVALID_TOKEN",
         CloseCode::Policy,
     )
     .await;
@@ -703,13 +703,130 @@ async fn direct_reply(socket: &mut ClientSocket, input: Message) -> Value {
     };
     assert_eq!(response[0], 0x06);
     let reply: Value = serde_json::from_slice(&response[3..]).expect("decode admission response");
-    if reply["success"] == true {
+    if let Some(peer_id) = reply["data"]["peer_id"].as_u64() {
         assert_eq!(
-            u16::from_be_bytes([response[1], response[2]]) as u64,
-            reply["data"]["peer_id"].as_u64().expect("peer ID")
+            u64::from(u16::from_be_bytes([response[1], response[2]])),
+            peer_id
         );
     }
     reply
+}
+
+#[tokio::test]
+async fn reconnect_rotates_token_and_returns_latest_room_state_before_events() {
+    let data = tempdir().expect("create test state directory");
+    let server = RunningRelay::start(relay(data.path()).env("RECONNECT_GRACE_SEC", "5"));
+    let (_, created) = post_direct(&server, r#"{"max_players":2}"#);
+    let created = &created["data"];
+    let (mut master, _) = connect_ws(&server, Some("relay.v1"), None)
+        .await
+        .expect("Master handshake");
+    let first = direct_reply(
+        &mut master,
+        ws_command(0x02, 1, json!({"join_token":created["join_token"]})),
+    )
+    .await;
+    assert_eq!(first["success"], true);
+    let (mut guest, _) = connect_ws(&server, Some("relay.v1"), None)
+        .await
+        .expect("guest handshake");
+    let joined = direct_reply(
+        &mut guest,
+        ws_command(0x03, 2, json!({"invite_code":created["invite_code"]})),
+    )
+    .await;
+    assert_eq!(joined["data"]["peer_id"], 2);
+    assert_eq!(room_event(&mut master, 0x10).await["reason"], "joined");
+    drop(guest);
+    assert_eq!(
+        room_event(&mut master, 0x11).await["reason"],
+        "disconnected"
+    );
+
+    let rotated = direct_reply(&mut master, ws_command(0x1B, 3, json!({}))).await;
+    let new_code = &rotated["data"]["invite_code"];
+    assert!(new_code.is_string());
+    assert_ne!(new_code, &created["invite_code"]);
+    assert_eq!(
+        room_event(&mut master, 0x1C).await["invite_code"],
+        *new_code
+    );
+    let (mut left, _) = connect_ws(&server, Some("relay.v1"), None)
+        .await
+        .expect("first reconnect handshake");
+    let (mut right, _) = connect_ws(&server, Some("relay.v1"), None)
+        .await
+        .expect("second reconnect handshake");
+    let reconnect = |id| {
+        ws_command(
+            0x04,
+            id,
+            json!({"reconnect_token":joined["data"]["reconnect_token"]}),
+        )
+    };
+    let (a, b) = tokio::join!(
+        direct_reply(&mut left, reconnect(4)),
+        direct_reply(&mut right, reconnect(5))
+    );
+    let (mut active, success, failure) = match (a["success"].as_bool(), b["success"].as_bool()) {
+        (Some(true), Some(false)) => (left, a, b),
+        (Some(false), Some(true)) => (right, b, a),
+        _ => panic!("exactly one reconnect must succeed"),
+    };
+    assert_eq!(failure["error_code"], "INVALID_TOKEN");
+    assert_eq!(success["data"]["peer_id"], joined["data"]["peer_id"]);
+    assert_eq!(success["data"]["room_id"], joined["data"]["room_id"]);
+    assert_eq!(&success["data"]["invite_code"], new_code);
+    assert_ne!(
+        success["data"]["reconnect_token"],
+        joined["data"]["reconnect_token"]
+    );
+    assert_eq!(room_event(&mut master, 0x10).await["reason"], "reconnected");
+    let locked = direct_reply(&mut master, ws_command(0x18, 6, json!({}))).await;
+    assert_eq!(locked["success"], true);
+    room_event(&mut master, 0x1A).await;
+    room_event(&mut active, 0x1A).await;
+    let kicked = direct_reply(
+        &mut master,
+        ws_command(0x16, 7, json!({"target_peer_id":2})),
+    )
+    .await;
+    assert_eq!(kicked["success"], true);
+    assert_eq!(room_event(&mut active, 0x17).await["master_peer_id"], 1);
+    assert_eq!(receive_close(&mut active).await, CloseCode::Library(4000));
+    let (mut retry, _) = connect_ws(&server, Some("relay.v1"), None)
+        .await
+        .expect("retry handshake");
+    assert_ws_rejection(
+        &mut retry,
+        ws_command(
+            0x04,
+            8,
+            json!({"reconnect_token":success["data"]["reconnect_token"]}),
+        ),
+        json!(8),
+        json!("RECONNECT"),
+        "INVALID_TOKEN",
+        CloseCode::Policy,
+    )
+    .await;
+}
+
+fn ws_command(opcode: u8, request_id: u32, data: Value) -> Message {
+    command(
+        opcode,
+        json!({"request_id":request_id,"data":data})
+            .to_string()
+            .as_bytes(),
+    )
+}
+
+async fn room_event(socket: &mut ClientSocket, opcode: u8) -> Value {
+    let Message::Binary(packet) = next_message(socket).await else {
+        panic!("expected room event");
+    };
+    assert_eq!(&packet[..3], &[opcode, 0, 0]);
+    serde_json::from_slice::<Value>(&packet[3..]).expect("event JSON")["data"].clone()
 }
 
 type ClientSocket = WebSocketStream<MaybeTlsStream<AsyncTcpStream>>;

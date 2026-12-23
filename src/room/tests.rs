@@ -3,6 +3,149 @@ use serde_json::Value;
 use tokio::sync::Barrier;
 
 #[tokio::test(start_paused = true)]
+async fn reconnect_snapshot_tracks_master_migration_and_match_start() {
+    let rooms = manager();
+    let room = rooms
+        .allocate(AdminConfig::default(), direct("1-ABCD"))
+        .expect("reserve room");
+    let (master, master_session, master_token, _master_events) = wire_join(
+        &room,
+        Admission::DirectMaster {
+            join_token: "test-master-1-ABCD".into(),
+        },
+        Action::JoinDirectMaster,
+    )
+    .await;
+    let (next, next_session, _, _next_events) =
+        wire_join(&room, guest("1-ABCD"), Action::JoinDirectGuest).await;
+    let (returning, returning_session, token, _returning_events) =
+        wire_join(&room, guest("1-ABCD"), Action::JoinDirectGuest).await;
+    room.disconnect(master, master_session, false).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    room.disconnect(returning, returning_session, false).await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(room.snapshot().await.is_ok());
+    assert!(rooms.by_reconnect_token(&master_token).is_none());
+    room.control(next, Arc::clone(&next_session), RoomControl::RotateInvite)
+        .await
+        .expect("migrated Master rotates invite");
+    room.control(next, Arc::clone(&next_session), RoomControl::Lock(true))
+        .await
+        .expect("lock lobby");
+    let started = room
+        .control(next, next_session, RoomControl::Start)
+        .await
+        .expect("start with reserved member")
+        .expect("start data");
+    rooms.set_draining(true);
+    let (outbound, mut received) = mpsc::channel(8);
+    let session = Arc::new(());
+    assert_eq!(
+        room.reconnect(
+            returning,
+            token.clone(),
+            outbound,
+            wire_request(Action::Reconnect, Arc::clone(&session))
+        )
+        .await,
+        Ok(returning)
+    );
+    let snapshot = wire_response(received.try_recv().expect("snapshot before events"));
+    assert_eq!(snapshot["master_peer_id"], next.get());
+    assert_eq!(snapshot["peer_id"], returning.get());
+    assert_eq!(snapshot["stage"], "in_match");
+    assert_eq!(snapshot["locked"], true);
+    assert_eq!(snapshot["started_at"], started["started_at"]);
+    assert!(snapshot["start_deadline_at"].is_null());
+    assert!(snapshot.get("invite_code").is_none());
+    assert!(rooms.by_reconnect_token(&token).is_none());
+    let renewed = snapshot["reconnect_token"].as_str().expect("renewed token");
+    room.disconnect(returning, session, true).await;
+    assert!(rooms.by_reconnect_token(renewed).is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn reserved_member_keeps_capacity_until_kicked() {
+    let rooms = manager();
+    let room = rooms
+        .allocate(
+            AdminConfig {
+                room_max_players: 2,
+                ..AdminConfig::default()
+            },
+            direct("1-ABCD"),
+        )
+        .expect("reserve room");
+    let (master, master_session, _, _master_events) = wire_join(
+        &room,
+        Admission::DirectMaster {
+            join_token: "test-master-1-ABCD".into(),
+        },
+        Action::JoinDirectMaster,
+    )
+    .await;
+    let (old_guest, session, token, _guest_events) =
+        wire_join(&room, guest("1-ABCD"), Action::JoinDirectGuest).await;
+    room.disconnect(old_guest, session, false).await;
+    assert_eq!(rooms.counts().player_count, 1);
+    let (outbound, _received) = mpsc::channel(8);
+    assert_eq!(
+        room.join(guest("1-ABCD"), outbound).await,
+        Err(RoomError::RoomFull)
+    );
+    room.control(
+        master,
+        master_session,
+        RoomControl::Kick {
+            target: old_guest,
+            reason: String::new(),
+        },
+    )
+    .await
+    .expect("kick reserved guest");
+    assert!(rooms.by_reconnect_token(&token).is_none());
+    let (new_guest, _, _, _events) =
+        wire_join(&room, guest("1-ABCD"), Action::JoinDirectGuest).await;
+    assert_ne!(old_guest, new_guest);
+}
+
+fn wire_request(action: Action, session: Arc<()>) -> JoinRequest {
+    JoinRequest {
+        action,
+        session,
+        request_id: std::num::NonZeroU32::MIN,
+    }
+}
+
+fn wire_response(packet: Bytes) -> Value {
+    assert_eq!(packet[0], 0x06);
+    serde_json::from_slice::<Value>(&packet[3..]).expect("decode reply")["data"].clone()
+}
+
+async fn wire_join(
+    room: &RoomHandle,
+    admission: Admission,
+    action: Action,
+) -> (PeerId, Arc<()>, String, mpsc::Receiver<Bytes>) {
+    let (outbound, mut received) = mpsc::channel(16);
+    let session = Arc::new(());
+    let peer = room
+        .join_client(
+            admission,
+            outbound,
+            wire_request(action, Arc::clone(&session)),
+        )
+        .await
+        .expect("wire admission");
+    let snapshot = wire_response(received.try_recv().expect("join snapshot"));
+    let token = snapshot["reconnect_token"]
+        .as_str()
+        .expect("reconnect token")
+        .to_owned();
+    (peer, session, token, received)
+}
+
+#[tokio::test(start_paused = true)]
 async fn accept_replay_keeps_original_ttl_and_drain_only_blocks_new_matches() {
     let rooms = manager();
     let admin = AdminConfig {
