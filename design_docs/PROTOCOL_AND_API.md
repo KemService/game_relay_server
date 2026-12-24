@@ -112,12 +112,12 @@ Frame game Relay chuyển cho đích mang `peer_id` của người gửi thật 
 
 ## 3. HTTP nội bộ Relay và Matchmaking
 
-Contract nguồn nằm trong `Game Matchmaking Server/docs/game-logic-server`. Dùng `Authorization: Bearer <GAME_SERVER_SECRET>` cho nội bộ, so sánh constant-time. Matchmaking gọi URL đã đăng ký, giới hạn timeout và không đi theo redirect. Các URL dưới đây chạy trên `CONTROL_LISTEN_ADDR`. Health và Accept dùng `success`, `code`, `message`, `data` của Matchmaking. Thiếu hoặc sai Bearer trả 401 `UNAUTHORIZED`. Các mã 400 `INVALID_REQUEST`, 500 `INTERNAL_ERROR`, 503 `SERVICE_UNAVAILABLE` dùng theo nguyên nhân trong contract.
+Contract nguồn nằm trong `Game Matchmaking Server/docs/game-logic-server`. Dùng `Authorization: Bearer <server_secret>` cho nội bộ, so sánh constant-time. Matchmaking gọi URL đã đăng ký, giới hạn timeout và không đi theo redirect. Các URL dưới đây chạy trên `CONTROL_LISTEN_ADDR`. Health và Accept dùng `success`, `code`, `message`, `data` của Matchmaking. Thiếu hoặc sai Bearer trả 401 `UNAUTHORIZED`. Các mã 400 `INVALID_REQUEST`, 500 `INTERNAL_ERROR`, 503 `SERVICE_UNAVAILABLE` dùng theo nguyên nhân trong contract.
 
 ### Health và Accept
 
 - `GET /internal/health` không nhận body. Trả HTTP 200 với `success:true`, `code:"OK"`, `message:"Healthy"`. `data` có `active_matches`, `player_count`, `bot_count` là số nguyên không âm và `status` là `READY`, `FULL` hoặc `DRAINING`. Có thể gửi `max_matches` từ `MAX_ROOMS`; bỏ `max_players` và `max_bots` nếu không có giới hạn toàn Relay đã xác định. `active_matches` đếm phòng đã có lần vào đầu tiên và chưa đóng, kể cả lobby. `player_count` đếm peer người thật đang kết nối. `bot_count` đếm bot trong roster của những phòng đã có lần vào đầu tiên và chưa đóng, độc lập với việc bot không mở kết nối. Chỉ số Health dùng giám sát, kiểm tra sức chứa dùng cả phòng đã giữ chỗ.
-- `POST /internal/rooms/accept` nhận JSON `match_id`, `game_id`, `mode`, `players`. Mỗi mục có đúng một `player_id` hoặc `bot_id` tương ứng `is_bot`, cùng `team`, `is_room_master` và `join_token`. Bot không được dùng token để mở peer. Ưu tiên Master do `is_room_master` chỉ định. Một `match_id` thành công giữ nguyên phản hồi và quyền vào ban đầu khi gọi lại, không gia hạn token hoặc tăng số phòng. Chi tiết vòng đời và dọn phòng ở [thiết kế](DESIGN.md).
+- `POST /internal/rooms/accept` nhận JSON `match_id`, `mode` và `players`. Trường `mode` là mã mode của trận. Mỗi người thật có `is_bot: false`, `player_id`, `team`, `is_room_master` và `join_token`. Mỗi bot có `is_bot: true`, `bot_id`, `team`, `join_token` và `is_room_master: false`. Token bot không mở kết nối. Relay đếm người thật và bot từ danh sách và ưu tiên Master theo `is_room_master`. Gọi lại cùng `match_id` đã nhận giữ nguyên phản hồi, quyền vào và thời hạn ban đầu. Chi tiết vòng đời ở [thiết kế](DESIGN.md).
 - Thành công trả HTTP 200 với `{"success":true,"code":"OK","message":"Match accepted","data":{"client_host":"<host>","client_port":7778,"token_ttl_seconds":60}}`. Host là `CLIENT_HOST`, port là `CLIENT_PORT`, TTL là cấu hình được chụp khi cấp trận.
 - Khi đầy hoặc tạm dừng, trả HTTP 409 có `success:false`, `code:"SERVER_FULL"` hoặc `"DRAINING"`, `message` dạng chuỗi và `data:null`. Không tạo phòng hoặc lưu token ở nhánh từ chối.
 
@@ -127,10 +127,11 @@ Contract nguồn nằm trong `Game Matchmaking Server/docs/game-logic-server`. D
 |---|---|---|
 | `GET /internal/config` | Không có | 200, đối tượng JSON chỉ gồm trường thuộc danh sách Admin được sửa. |
 | `PATCH /internal/config` | Đối tượng JSON vá các khóa cấp cao. | 200, `{"config":{...}}` với toàn bộ cấu hình được phép đã chuẩn hóa. |
-| `POST /internal/drain`, `POST /internal/resume` | `{"server_id":"<ID đã đăng ký>"}` | 204 không có body. |
-| `POST /internal/lifecycle/start`, `POST /internal/lifecycle/stop`, `POST /internal/lifecycle/reset` | `{"server_id":"<ID đã đăng ký>"}` | 204 không có body. |
+| `POST /api/internal/matchmaking/verify` | `{"server_secret":"<server_secret>"}` và Bearer mã xác nhận. | 204 sau khi lưu bền vững. |
+| `POST /internal/drain`, `POST /internal/resume` | `{}` | 204 không có body. |
+| `POST /internal/lifecycle/start`, `POST /internal/lifecycle/stop`, `POST /internal/lifecycle/reset` | `{}` | 204 không có body. |
 
-Config áp dụng danh sách được quản trị trong [thiết kế](DESIGN.md), giới hạn 1 MiB mỗi chiều và tối đa 64 cấp lồng nhau. Kiểm tra toàn bộ bản vá trước khi thay đổi, giữ nguyên khóa không gửi và chỉ xác nhận sau khi lưu bền vững. Dùng 400 cho JSON/tham số sai định dạng, 422 cho giá trị ngoài miền hoặc khóa không được quản trị, 409 khi thay đổi xung đột trạng thái. Các lỗi được Matchmaking chuyển theo contract Config. Drain và Resume lặp lại được. Drain ngừng cấp trận Matchmaking mới; join và reconnect của phòng đã cấp vẫn hoạt động. Các lệnh vòng đời kiểm tra đúng `server_id`, giữ cờ drain và có thể trả 409 nếu phần xử lý chưa thể dừng an toàn.
+Config áp dụng danh sách được quản trị trong [thiết kế](DESIGN.md), giới hạn 1 MiB mỗi chiều và tối đa 64 cấp lồng nhau. Kiểm tra toàn bộ bản vá trước khi thay đổi, giữ nguyên khóa không gửi và chỉ xác nhận sau khi lưu bền vững. Dùng 400 cho JSON/tham số sai định dạng, 422 cho giá trị ngoài miền hoặc khóa không được quản trị, 409 khi thay đổi xung đột trạng thái. Các lỗi được Matchmaking chuyển theo contract Config. Drain và Resume lặp lại được. Drain ngừng cấp trận Matchmaking mới; join và reconnect của phòng đã cấp vẫn hoạt động. Các lệnh vòng đời xác thực Bearer, giữ cờ drain và có thể trả 409 nếu phần xử lý chưa thể dừng an toàn.
 
 | Khóa Config | Mặc định | Miền giá trị |
 |---|---:|---|
@@ -147,6 +148,6 @@ Giới hạn phòng và thời gian áp dụng cho lượt cấp phòng mới. P
 
 ### Relay đăng ký với Matchmaking
 
-- Gửi `POST /api/internal/servers/register` tới Admin API, dùng `Authorization: Bearer <MM_REGISTRATION_KEY>`. Body có `game_id`, `region` nếu cấu hình, `health_url`, `accept_url`, `config_url`, `drain_url`, `resume_url`, `start_url`, `stop_url`, `reset_url` và `metadata` tùy chọn. URL là URL HTTP(S) đầy đủ, không chứa thông tin đăng nhập, query hay fragment. Không gửi địa chỉ client trong request này.
-- Lần đầu bỏ `server_id` khỏi request. Lưu `server_id` cấp ngoài cùng từ HTTP 201. Lần sau gửi lại ID đã lưu và xử lý HTTP 200. Đăng ký lại giữ `is_approved` và `admission_paused`. Khi Start hoặc Reset dựng runtime mới và Health đã sẵn sàng, đăng ký lại một lần bằng ID đã lưu. Matchmaking hiện tại dùng `FinishStop` với điều kiện `last_registered_at` để không ghi offline đè lần đăng ký mới. Test tích hợp phải bao phủ cả hai thứ tự hoàn tất giữa đăng ký mới và thao tác ghi offline của Admin.
-- Khi tắt êm theo cấu hình, gửi `POST /api/internal/servers/deregister` với cùng phương thức xác thực và body `{"server_id":"<ID đã lưu>"}`. Không gửi heartbeat định kỳ.
+- Gửi `POST /api/internal/servers/register` qua HTTPS, dùng Bearer `MM_REGISTRATION_KEY`. Matchmaking xác định game từ Registration Key. Body có `verification_code` đã lưu, `region` nếu cấu hình và các URL callback HTTPS Health, Accept, Config, Drain, Resume, Start, Stop, Reset. HTTP 201 không body xác nhận đã nhận đăng ký.
+- Khi duyệt, Matchmaking gọi Verify tại cùng origin với Health. Relay đối chiếu Bearer mã xác nhận, lưu `server_secret` rồi trả `204`. Callback lặp với cùng mã và secret trả lại `204`. Relay từ chối thay secret đã lưu.
+- Sau restart, Start hoặc Reset, runtime sẵn sàng gọi `POST /api/internal/servers/online`. Khi tắt êm theo cấu hình, gọi `POST /api/internal/servers/deregister`. Hai request dùng Bearer secret đã lưu, không có body và nhận 204. Không gửi heartbeat.

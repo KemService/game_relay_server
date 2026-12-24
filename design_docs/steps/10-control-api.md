@@ -6,7 +6,7 @@ Phụ thuộc: [02](02-config.md), [04](04-room-core.md), [05](05-direct-room-ad
 
 - Dựng HTTP control listener riêng. Kiểm tra Bearer secret theo constant-time. Áp dụng hình dạng body và HTTP status của Matchmaking.
 - Health đếm hoạt động thực tế. Phòng tính từ lần đầu có người vào, người thật đang kết nối, bot thuộc roster của các phòng đã có người vào. Phòng mới giữ chỗ tham gia giới hạn nhưng chưa vào bộ đếm hoạt động.
-- Drain và Resume xử lý lặp, đối chiếu `server_id`. Drain chặn Accept mới, giữ quyền vào hoặc reconnect ở các trận đã cấp.
+- Drain và Resume xử lý lặp, xác thực Bearer và nhận JSON `{}`. Drain chặn Accept mới, giữ quyền vào hoặc reconnect ở các trận đã cấp.
 - GET/PATCH Config chỉ đọc hoặc ghi những trường cho phép, lưu qua kho cấu hình. Kiểm tra toàn bộ thay đổi trước khi lưu.
 
 ## Hoàn thành khi

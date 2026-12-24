@@ -11,5 +11,5 @@ Phụ thuộc: [01](01-bootstrap.md) đến [13](13-packaging.md).
 
 ## Hoàn thành khi
 
-- Các bài kiểm thử Rust và luồng end-to-end đều đạt. hhông còn khoảng trống đã ghi nhận về thứ tự Reset/đăng ký lại.
+- Các bài kiểm thử Rust và luồng end-to-end đều đạt. hhông còn khoảng trống đã ghi nhận về thứ tự Reset/báo online.
 - hết quả nghiệm thu ghi rõ môi trường, kịch bản và trạng thái. hhông dùng token, khóa hay dữ liệu thật trong log bằng chứng.

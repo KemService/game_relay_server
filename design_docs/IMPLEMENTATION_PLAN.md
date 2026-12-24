@@ -27,4 +27,4 @@ Mỗi file bên dưới là một bước triển khai có điều kiện hoàn 
 | 13 | [Đóng gói file thực thi và container](steps/13-packaging.md) | 12 |
 | 14 | [Nghiệm thu tích hợp](steps/14-integration.md) | 01–13 |
 
-ưước 12 có điều kiện nghiệm thu riêng cho thứ tự ghi offline và đăng ký lại sau Reset với Matchmaking hiện hành. ưước 14 chỉ hoàn thành khi các luồng đều đạt trên cả hai cách chạy.
+ưước 12 có điều kiện nghiệm thu riêng cho thứ tự ghi offline và báo online sau Reset với Matchmaking hiện hành. ưước 14 chỉ hoàn thành khi các luồng đều đạt trên cả hai cách chạy.

@@ -10,28 +10,61 @@ use super::support::{
 #[tokio::test]
 async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
     const PATH: &str = "/internal/rooms/accept";
-    const SECRET: &str = "accept-test-secret";
+    const SECRET: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     let data = tempdir().expect("create test state directory");
     let server = RunningRelay::start(
         relay(data.path())
             .env("MATCHMAKING_ENABLED", "true")
-            .env("GAME_SERVER_SECRET", SECRET)
             .env("CLIENT_HOST", "relay.example")
             .env("CLIENT_PORT", "7789")
-            .env("GAME_ID", "demo")
-            .env("CONTROL_URL", "http://relay.example:9000")
-            .env("MM_REGISTER_URL", "http://matchmaking.example")
+            .env("CONTROL_URL", "https://relay.example:9000")
+            .env("MM_REGISTER_URL", "https://matchmaking.example")
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43)))
             .env("MAX_ROOMS", "10")
             .env("MAX_PLAYERS", "2")
             .env("MAX_BOTS", "1"),
     );
+    const VERIFY: &str = "/api/internal/matchmaking/verify";
+    let state_file = data.path().join("matchmaking_enrollment.json");
+    let enrollment = (0..100)
+        .find_map(|_| {
+            let result = std::fs::read(&state_file).ok();
+            if result.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result
+        })
+        .expect("enrollment code is persisted");
+    let enrollment: serde_json::Value = serde_json::from_slice(&enrollment).expect("enrollment");
+    let code = enrollment["verification_code"]
+        .as_str()
+        .expect("verification code");
+    let verify_body = json!({"server_secret": SECRET}).to_string();
+    for (address, auth, status) in [
+        (server.address, code, "404"),
+        (server.control, "wrong", "401"),
+        (server.control, code, "204"),
+        (server.control, code, "204"),
+    ] {
+        assert!(
+            post_json(address, VERIFY, &verify_body, Some(auth))
+                .0
+                .starts_with(&format!("HTTP/1.1 {status} "))
+        );
+    }
+    let other_secret = json!({"server_secret":"B".repeat(43)}).to_string();
+    assert!(
+        post_json(server.control, VERIFY, &other_secret, Some(code))
+            .0
+            .starts_with("HTTP/1.1 409 ")
+    );
+
     let mut request = json!({
-        "match_id":"match-1", "game_id":"demo", "mode":"solo",
+        "match_id":"match-1", "mode":"duel",
         "players":[
             {"player_id":"normal","team":1,"is_bot":false,"is_room_master":false,"join_token":"normal-token"},
             {"player_id":"preferred","team":2,"is_bot":false,"is_room_master":true,"join_token":"preferred-token"},
-            {"bot_id":"test-bot","team":2,"is_bot":true,"is_room_master":false,"join_token":"bot-token"}
+            {"is_bot":true,"bot_id":"test-bot","team":2,"join_token":"bot-token","is_room_master":false}
         ]
     });
     let body = request.to_string();
@@ -45,16 +78,20 @@ async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
         assert!(headers.starts_with("HTTP/1.1 401 "));
         assert_eq!(payload["code"], "UNAUTHORIZED");
     }
-    request["players"][0]["bot_id"] = json!("invalid");
+    request["mode"] = json!("");
     assert!(
         post_json(server.control, PATH, &request.to_string(), Some(SECRET))
             .0
             .starts_with("HTTP/1.1 400 ")
     );
-    request["players"][0]
-        .as_object_mut()
-        .expect("player object")
-        .remove("bot_id");
+    request["mode"] = json!("duel");
+    request["players"][2]["is_room_master"] = json!(true);
+    assert!(
+        post_json(server.control, PATH, &request.to_string(), Some(SECRET))
+            .0
+            .starts_with("HTTP/1.1 400 ")
+    );
+    request["players"][2]["is_room_master"] = json!(false);
     let (headers, accepted) = post_json(server.control, PATH, &body, Some(SECRET));
     assert!(headers.starts_with("HTTP/1.1 200 "));
     assert_eq!(

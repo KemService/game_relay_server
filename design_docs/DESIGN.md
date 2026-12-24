@@ -19,7 +19,7 @@ flowchart LR
 | Thành phần | Trách nhiệm |
 |---|---|
 | HTTP public | Khám phá giao thức, tạo Phòng trực tiếp và nâng cấp WebSocket tại `/ws`. Khai báo khả năng hiện tại để SDK chọn luồng vào phòng. |
-| HTTP control | Health, Accept, Config, Drain, Resume, Start, Stop và Reset. Xác thực Bearer `GAME_SERVER_SECRET` và giữ định dạng của Matchmaking. |
+| HTTP control | Health, Accept, Config, Drain, Resume, Start, Stop và Reset. Xác thực Bearer `server_secret` đã cấp qua Verify và giữ định dạng của Matchmaking. |
 | `Transport`, `PeerSession` | Thương lượng giao thức một lần qua `Sec-WebSocket-Protocol` (`relay.v1`), kiểm tra khung nhị phân và quản lý kết nối. Khung dùng opcode và `peer_id` trong header 3 byte, với `peer_id` kiểu `u16` big-endian. |
 | `RoomManager` | Giữ sức chứa dùng chung, tra cứu phòng theo `room_id`, `match_id` hoặc mã mời, quản lý vòng đời actor và bộ đếm Health. |
 | `RoomActor` | Tuần tự hóa xác thực, vào và rời phòng, chuyển Master, đổi mã, bắt đầu và kết thúc trận. Kiểm tra quyền từ kết nối đã xác thực. |
@@ -104,9 +104,9 @@ Các opcode gameplay giữ quyền định tuyến qua Master và nội dung byt
 
 ## Đăng ký và vòng đời tiến trình
 
-- Khi runtime sẵn sàng, bật listener control trước lần tự đăng ký để Admin gọi Health. Lần đầu bỏ `server_id` và lưu ID trả về `201` trong `DATA_DIR`. Lần sau gửi ID đã lưu và mong `200`. `404 SERVER_NOT_FOUND` với ID đã lưu cần đối chiếu Admin. Mỗi lần khởi động runtime có một đợt đăng ký hữu hạn. Relay không gửi heartbeat hoặc gia hạn định kỳ. Lưu và đồng bộ `admission_paused` nhận được khi đăng ký lại.
-- Stop dừng runtime phòng và WebSocket sau khi chặn nhận phòng mới và xác minh các phòng đang chạy hoặc giữ chỗ có thể kết thúc an toàn. Nếu chưa an toàn, trả 409 và giữ trạng thái trước lệnh. HTTP control vẫn phản hồi. Start khởi động runtime khi đã dừng. Runtime vừa khởi động cần hoàn tất đăng ký lại để trở về online.
-- Reset thay runtime trong cùng tiến trình, giữ `server_id`, cấu hình, cờ drain, listener control và bộ đếm mã mời. Lần đăng ký lại bằng ID cũ diễn ra khi runtime mới Health sẵn sàng. Matchmaking hiện tại chỉ ghi offline khi lần đăng ký vẫn trùng bản ghi trước lệnh (`FinishStop` so sánh `last_registered_at`). Nghiệm thu Reset bằng test tích hợp cả trường hợp Admin ghi offline trước và lần đăng ký mới hoàn tất trước. Chốt giao phối thứ tự trước khi phát hành với phiên bản Matchmaking mục tiêu.
+- Bật listener control trước khi gửi đăng ký qua HTTPS. Lưu mã xác nhận trong `DATA_DIR` trước lần gửi đầu. Matchmaking duyệt bằng callback Verify, Relay lưu secret trước khi trả `204`. Khi runtime đã xác thực khởi động lại, Relay gọi `/online` với secret đã lưu. Mỗi đợt gọi có giới hạn retry và không có heartbeat.
+- Stop dừng runtime phòng và WebSocket sau khi chặn nhận phòng mới và xác minh các phòng đang chạy hoặc giữ chỗ có thể kết thúc an toàn. Nếu chưa an toàn, trả 409 và giữ trạng thái trước lệnh. HTTP control vẫn phản hồi. Start khởi động runtime khi đã dừng. Runtime vừa khởi động cần báo `/online` để trở về online.
+- Reset thay runtime trong cùng tiến trình, giữ credential, cấu hình, cờ drain, listener control và bộ đếm mã mời. Khi runtime sẵn sàng, báo `/online`. Matchmaking cập nhật `last_registered_at` khi báo online để `FinishStop` không ghi đè trạng thái của runtime mới. Kiểm thử cả hai thứ tự hoàn tất.
 - Shutdown tiến trình qua tín hiệu hệ điều hành hoặc Docker đều chặn cấp phòng trước. Relay thông báo và dọn các phòng, hủy đăng ký best-effort nếu cấu hình cho phép, rồi thoát trong `SHUTDOWN_GRACE_SEC`. Stop qua HTTP giữ tiến trình hoạt động.
 
 ## An toàn và đóng gói

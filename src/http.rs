@@ -71,10 +71,9 @@ impl Relay {
         let admin_client = startup
             .matchmaking
             .as_ref()
-            .map(|_| crate::matchmaking::client())
-            .transpose()
-            .map_err(|_| "MM_REGISTER_URL")?;
-        rooms.set_draining(config.store.admission().0);
+            .map(crate::matchmaking::client)
+            .transpose()?;
+        rooms.set_draining(config.store.admission());
         Ok(Self(Arc::new(PublicState {
             startup: config.startup,
             store: Mutex::new(config.store),

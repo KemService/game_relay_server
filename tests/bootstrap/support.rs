@@ -180,7 +180,11 @@ fn request_json(
         .expect("split create response");
     (
         headers.to_owned(),
-        serde_json::from_str(body).expect("decode create response"),
+        if headers.starts_with("HTTP/1.1 204 ") && body.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(body).expect("decode HTTP response")
+        },
     )
 }
 

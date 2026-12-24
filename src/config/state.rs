@@ -3,15 +3,16 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use serde::Deserializer;
 use serde::de::{Error, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
+use subtle::ConstantTimeEq;
 use tempfile::NamedTempFile;
 
 use super::AdminConfig;
 
 const ADMIN_CONFIG_FILE: &str = "admin_config.json";
-const SERVER_ID_FILE: &str = "server_id";
+const ENROLLMENT_FILE: &str = "matchmaking_enrollment.json";
 const ADMISSION_FILE: &str = "admission_paused";
 const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 
@@ -20,7 +21,8 @@ pub enum StoreError {
     InvalidPatch,
     UnknownAdminKey,
     InvalidAdminValue,
-    InvalidServerId,
+    InvalidEnrollment,
+    SecretAlreadySet,
     ReadFailed,
     WriteFailed,
 }
@@ -35,7 +37,8 @@ impl fmt::Display for StoreError {
             Self::InvalidAdminValue => {
                 "Admin configuration contains a value outside its allowed range."
             }
-            Self::InvalidServerId => "Invalid Matchmaking server_id.",
+            Self::InvalidEnrollment => "Invalid Matchmaking enrollment state.",
+            Self::SecretAlreadySet => "Matchmaking credential already assigned.",
             Self::ReadFailed => "Could not read Relay state from DATA_DIR.",
             Self::WriteFailed => "Could not save Relay state to DATA_DIR.",
         })
@@ -44,13 +47,20 @@ impl fmt::Display for StoreError {
 
 impl std::error::Error for StoreError {}
 
+#[derive(Default, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Enrollment {
+    verification_code: String,
+    server_secret: Option<String>,
+    submitted: bool,
+}
+
 pub struct ConfigStore {
     data_dir: PathBuf,
     admin: AdminConfig,
     overrides: Map<String, Value>,
-    server_id: Option<String>,
     admission_paused: bool,
-    admission_revision: u64,
+    enrollment: Enrollment,
 }
 
 impl ConfigStore {
@@ -64,13 +74,22 @@ impl ConfigStore {
             None => Map::new(),
         };
         let admin = apply(baseline, &overrides)?;
-        let server_id = read(&data_dir.join(SERVER_ID_FILE))?
-            .map(|bytes| {
-                let id = String::from_utf8(bytes).map_err(|_| StoreError::InvalidServerId)?;
-                validate_server_id(&id)?;
-                Ok(id)
-            })
-            .transpose()?;
+        let enrollment = match read(&data_dir.join(ENROLLMENT_FILE))? {
+            None => Enrollment::default(),
+            Some(bytes) => {
+                let enrollment: Enrollment =
+                    serde_json::from_slice(&bytes).map_err(|_| StoreError::InvalidEnrollment)?;
+                if !crate::credentials::valid_token(&enrollment.verification_code)
+                    || enrollment
+                        .server_secret
+                        .as_deref()
+                        .is_some_and(|secret| !crate::credentials::valid_token(secret))
+                {
+                    return Err(StoreError::InvalidEnrollment);
+                }
+                enrollment
+            }
+        };
         let admission_paused = match read(&data_dir.join(ADMISSION_FILE))?.as_deref() {
             None | Some(b"false") => false,
             Some(b"true") => true,
@@ -80,14 +99,13 @@ impl ConfigStore {
             data_dir: data_dir.to_owned(),
             admin,
             overrides,
-            server_id,
             admission_paused,
-            admission_revision: 0,
+            enrollment,
         })
     }
 
-    pub(crate) fn admission(&self) -> (bool, u64) {
-        (self.admission_paused, self.admission_revision)
+    pub(crate) fn admission(&self) -> bool {
+        self.admission_paused
     }
 
     pub(crate) fn save_admission(&mut self, paused: bool) -> Result<(), StoreError> {
@@ -99,23 +117,69 @@ impl ConfigStore {
             )?;
             self.admission_paused = paused;
         }
-        self.admission_revision = self.admission_revision.wrapping_add(1);
+        Ok(())
+    }
+
+    pub(crate) fn verification_code(&self) -> Option<&str> {
+        let code = self.enrollment.verification_code.as_str();
+        (!code.is_empty()).then_some(code)
+    }
+
+    pub(crate) fn prepare_enrollment(&mut self) -> Result<String, StoreError> {
+        if let Some(code) = self.verification_code() {
+            return Ok(code.to_owned());
+        }
+        let verification_code = crate::credentials::token().map_err(|_| StoreError::WriteFailed)?;
+        self.save_enrollment(Enrollment {
+            verification_code: verification_code.clone(),
+            ..Enrollment::default()
+        })?;
+        Ok(verification_code)
+    }
+
+    pub(crate) fn server_secret(&self) -> Option<&str> {
+        self.enrollment.server_secret.as_deref()
+    }
+
+    pub(crate) fn enrollment_submitted(&self) -> bool {
+        self.enrollment.submitted
+    }
+
+    pub(crate) fn mark_enrollment_submitted(&mut self) -> Result<(), StoreError> {
+        self.save_enrollment(Enrollment {
+            verification_code: self.enrollment.verification_code.clone(),
+            server_secret: self.enrollment.server_secret.clone(),
+            submitted: true,
+        })
+    }
+
+    pub(crate) fn verify_enrollment(&mut self, secret: String) -> Result<(), StoreError> {
+        if !crate::credentials::valid_token(&secret) || self.verification_code().is_none() {
+            return Err(StoreError::InvalidEnrollment);
+        }
+        if let Some(saved) = self.server_secret() {
+            return if bool::from(saved.as_bytes().ct_eq(secret.as_bytes())) {
+                Ok(())
+            } else {
+                Err(StoreError::SecretAlreadySet)
+            };
+        }
+        self.save_enrollment(Enrollment {
+            verification_code: self.enrollment.verification_code.clone(),
+            server_secret: Some(secret),
+            submitted: true,
+        })
+    }
+
+    fn save_enrollment(&mut self, enrollment: Enrollment) -> Result<(), StoreError> {
+        let bytes = serde_json::to_vec(&enrollment).map_err(|_| StoreError::WriteFailed)?;
+        replace(&self.data_dir, ENROLLMENT_FILE, &bytes)?;
+        self.enrollment = enrollment;
         Ok(())
     }
 
     pub fn admin(&self) -> AdminConfig {
         self.admin
-    }
-
-    pub fn server_id(&self) -> Option<&str> {
-        self.server_id.as_deref()
-    }
-
-    pub fn save_server_id(&mut self, server_id: &str) -> Result<(), StoreError> {
-        validate_server_id(server_id)?;
-        replace(&self.data_dir, SERVER_ID_FILE, server_id.as_bytes())?;
-        self.server_id = Some(server_id.to_owned());
-        Ok(())
     }
 
     /// Writers use exclusive access so each update validates and commits
@@ -221,17 +285,6 @@ fn apply(admin: AdminConfig, patch: &Map<String, Value>) -> Result<AdminConfig, 
         .validate()
         .map_err(|_| StoreError::InvalidAdminValue)?;
     Ok(admin)
-}
-
-fn validate_server_id(id: &str) -> Result<(), StoreError> {
-    if id.is_empty()
-        || id.len() > MAX_CONFIG_BYTES
-        || id.trim() != id
-        || id.chars().any(char::is_control)
-    {
-        return Err(StoreError::InvalidServerId);
-    }
-    Ok(())
 }
 
 fn read(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {

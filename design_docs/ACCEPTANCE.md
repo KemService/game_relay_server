@@ -1,5 +1,18 @@
 # Nghiệm thu Phase 1, bước 08–14
 
+## Contract Register và Verify
+
+Kiểm thử trên stack Docker phát triển mới với PostgreSQL, Redis và volume Relay riêng. Đối chiếu contract Matchmaking tại commit `d64fcbd` và áp dụng bản sửa thứ tự Reset trong worktree.
+
+- Relay tự đăng ký và được duyệt qua Verify trên HTTPS nội bộ. Admin Ping, Drain, Reset, Resume, Stop và Start phản hồi thành công. Reset giữ cờ drain và instance trở lại online.
+- Docker stop chuyển bản ghi sang offline. Khởi động Relay với cùng volume báo online bằng thông tin xác thực đã lưu.
+- Hai client nhận `match_found`, vào cùng phòng Relay và chuyển sang trạng thái đang chơi.
+- Toàn bộ 33 test Rust, `go test ./...` và test tích hợp `TestServerControls` đạt. Test tích hợp kiểm tra cả hai thứ tự hoàn tất giữa `/online` và bước ghi offline của Reset.
+
+## Kết quả với contract trước
+
+Kết quả bên dưới dùng contract Matchmaking tại commit `365a39b`.
+
 Nghiệm thu ngày 23/12/2026 trên Linux x86_64 với Rust 1.100.1,
 Docker Engine 29.10.2 và Docker Compose 5.8.1. File thực thi Rust chạy
 trực tiếp trong môi trường Debian dùng chung mạng kiểm thử với Matchmaking.

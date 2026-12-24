@@ -38,18 +38,23 @@ pub(super) fn router(state: Arc<PublicState>) -> Router {
             Arc::clone(&state),
             authorize,
         ))
+        .route(
+            "/api/internal/matchmaking/verify",
+            post(verify).layer(DefaultBodyLimit::max(512)),
+        )
         .with_state(state)
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AcceptRequest {
     match_id: String,
-    game_id: String,
     mode: String,
     players: Vec<Box<RawValue>>,
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AcceptPlayer {
     player_id: Option<String>,
     bot_id: Option<String>,
@@ -69,8 +74,7 @@ struct Envelope<T> {
 
 async fn accept(State(state): State<Arc<PublicState>>, request: Request) -> Response {
     let startup = &state.startup;
-    let (Some(matchmaking), Some(client_host)) = (&startup.matchmaking, &startup.client_host)
-    else {
+    let Some(client_host) = &startup.client_host else {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             "SERVICE_UNAVAILABLE",
@@ -91,10 +95,10 @@ async fn accept(State(state): State<Arc<PublicState>>, request: Request) -> Resp
     let Ok(body) = serde_json::from_str::<AcceptRequest>(body.get()) else {
         return invalid();
     };
-    let admin = state.admin();
-    let Some((match_id, members)) = validate(body, &matchmaking.game_id) else {
+    let Some((match_id, members)) = validate(body) else {
         return invalid();
     };
+    let admin = state.admin();
     let response = AcceptedMatch {
         client_host: client_host.clone(),
         client_port: startup.client_port,
@@ -129,10 +133,8 @@ async fn authorize(
     request: Request,
     next: Next,
 ) -> Response {
-    if authorized(
-        request.headers(),
-        state.startup.game_server_secret.as_deref(),
-    ) {
+    let authenticated = authorized(request.headers(), state.store().server_secret());
+    if authenticated {
         next.run(request).await
     } else {
         error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized")
@@ -224,27 +226,69 @@ async fn patch_config(State(state): State<Arc<PublicState>>, request: Request) -
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ServerCommand {
-    server_id: String,
+struct Verification {
+    server_secret: String,
 }
 
-async fn command(state: &Arc<PublicState>, request: Request) -> Option<ServerCommand> {
+async fn verify(State(state): State<Arc<PublicState>>, request: Request) -> Response {
+    if !authorized(request.headers(), state.store().verification_code()) {
+        return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+    }
+    let Ok(Ok(Json(body))) = timeout(
+        state.session.auth_timeout,
+        Json::<Box<RawValue>>::from_request(request, &state),
+    )
+    .await
+    else {
+        return invalid();
+    };
+    if !body.get().starts_with('{') {
+        return invalid();
+    }
+    let Ok(body) = serde_json::from_str::<Verification>(body.get()) else {
+        return invalid();
+    };
+    let Ok(lifecycle) = state.lifecycle.lock() else {
+        return error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Internal error",
+        );
+    };
+    if lifecycle.shutting_down || !state.rooms.is_running() {
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Service unavailable",
+        );
+    }
+    match state.store().verify_enrollment(body.server_secret) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(StoreError::InvalidEnrollment) => invalid(),
+        Err(StoreError::SecretAlreadySet) => error(
+            StatusCode::CONFLICT,
+            "CONFLICT",
+            "Credential already assigned",
+        ),
+        Err(_) => error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Internal error",
+        ),
+    }
+}
+
+async fn command(state: &Arc<PublicState>, request: Request) -> bool {
     let Ok(Ok(Json(raw))) = timeout(
         state.session.auth_timeout,
         Json::<Box<RawValue>>::from_request(request, state),
     )
     .await
     else {
-        return None;
+        return false;
     };
-    if !raw.get().starts_with('{') {
-        return None;
-    }
-    let command: ServerCommand = serde_json::from_str(raw.get()).ok()?;
-    if !identifier(&command.server_id) || state.store().server_id() != Some(&command.server_id) {
-        return None;
-    }
-    Some(command)
+    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw.get())
+        .is_ok_and(|body| body.is_empty())
 }
 
 async fn drain(State(state): State<Arc<PublicState>>, request: Request) -> Response {
@@ -256,7 +300,7 @@ async fn resume(State(state): State<Arc<PublicState>>, request: Request) -> Resp
 }
 
 async fn admission(state: Arc<PublicState>, request: Request, paused: bool) -> Response {
-    if command(&state, request).await.is_none() {
+    if !command(&state, request).await {
         return invalid();
     }
     let Ok(lifecycle) = state.lifecycle.lock() else {
@@ -296,7 +340,7 @@ async fn lifecycle(
         "reset" => Operation::Reset,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
-    if command(&state, request).await.is_none() {
+    if !command(&state, request).await {
         return invalid();
     }
     match state.transition(operation) {
@@ -310,12 +354,8 @@ async fn lifecycle(
     }
 }
 
-fn validate(request: AcceptRequest, game_id: &str) -> Option<(String, Vec<MatchMember>)> {
-    if request.game_id != game_id
-        || !identifier(&request.match_id)
-        || !identifier(&request.mode)
-        || request.players.is_empty()
-    {
+fn validate(request: AcceptRequest) -> Option<(String, Vec<MatchMember>)> {
+    if !identifier(&request.match_id) || !identifier(&request.mode) || request.players.is_empty() {
         return None;
     }
     let mut bot_ids = HashSet::new();

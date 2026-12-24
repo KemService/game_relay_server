@@ -11,4 +11,4 @@ Phụ thuộc: [12](12-process-lifecycle.md).
 ## Hoàn thành khi
 
 - Chạy được binary và container với cấu hình tương đương. Client kết nối public, Matchmaking truy cập control qua mạng nội bộ.
-- Khi khởi động lại hoặc thay container, ID và cấu hình quản trị được giữ. Docker stop thực hiện tắt êm.
+- Khi khởi động lại hoặc thay container, thông tin xác thực Matchmaking và cấu hình quản trị được giữ. Docker stop thực hiện tắt êm.

@@ -61,10 +61,12 @@ impl Relay {
             else {
                 return;
             };
-            let server_id = state.store().server_id().map(str::to_owned);
+            let secret = state.store().server_secret().map(str::to_owned);
             if config.deregister_on_shutdown
-                && let Some(id) = server_id
-                && !matchmaking::deregister(client, config, &id).await
+                && let Some(secret) = secret
+                && matchmaking::deregister(client, config, &secret)
+                    .await
+                    .is_err()
             {
                 Logger::new(state.startup.log_level)
                     .log(Level::Warn, "Matchmaking deregistration failed.");
@@ -138,29 +140,44 @@ impl PublicState {
         };
         let logger = Logger::new(self.startup.log_level);
         let mut stopped = self.sessions.subscribe();
-        let (server_id, revision) = {
-            let store = self.store();
-            (store.server_id().map(str::to_owned), store.admission().1)
-        };
         for attempt in 0..=config.register_retry_max {
             if !self.rooms.is_running() {
                 return false;
             }
-            match matchmaking::register(client, config, server_id.as_deref()).await {
-                Ok(record) => {
-                    let mut store = self.store();
-                    if (server_id.is_none() && store.save_server_id(&record.server_id).is_err())
-                        || (store.admission().1 == revision
-                            && store.save_admission(record.admission_paused).is_err())
-                    {
-                        logger.log(
-                            Level::Error,
-                            "Could not persist Matchmaking registration state.",
-                        );
+            let (secret, code) = {
+                let mut store = self.store();
+                if let Some(secret) = store.server_secret() {
+                    (Some(secret.to_owned()), None)
+                } else if store.enrollment_submitted() {
+                    // A previously accepted registration is waiting for Verify.
+                    return true;
+                } else {
+                    let Ok(code) = store.prepare_enrollment() else {
+                        logger.log(Level::Error, "Could not save Matchmaking enrollment state.");
                         return false;
-                    }
-                    self.rooms.set_draining(store.admission().0);
-                    logger.log(Level::Info, "Matchmaking registration completed.");
+                    };
+                    (None, Some(code))
+                }
+            };
+            let result = if let Some(secret) = secret {
+                matchmaking::online(client, config, &secret).await
+            } else if let Some(code) = code {
+                let result = matchmaking::register(client, config, &code).await;
+                let mut store = self.store();
+                if store.server_secret().is_some() {
+                    return true;
+                }
+                if result.is_ok() && store.mark_enrollment_submitted().is_err() {
+                    logger.log(Level::Error, "Could not save Matchmaking enrollment state.");
+                    return false;
+                }
+                result
+            } else {
+                return false;
+            };
+            match result {
+                Ok(()) => {
+                    logger.log(Level::Info, "Matchmaking startup request acknowledged.");
                     return true;
                 }
                 Err(RegisterError::Retry) if attempt < config.register_retry_max => {
@@ -169,17 +186,20 @@ impl PublicState {
                         _ = sleep(Duration::from_secs(2)) => {}
                     }
                 }
-                Err(RegisterError::MissingId) => {
+                Err(RegisterError::Conflict) => {
                     logger.log(
-                        Level::Error,
-                        "Matchmaking rejected the saved server ID. Check the Admin record.",
+                        Level::Warn,
+                        "Matchmaking registration conflicts with an existing record. Check Admin.",
                     );
                     return false;
                 }
                 Err(_) => break,
             }
         }
-        logger.log(Level::Warn, "Matchmaking registration failed.");
+        logger.log(
+            Level::Warn,
+            "Matchmaking startup request failed. Check the Admin record.",
+        );
         false
     }
 }

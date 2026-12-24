@@ -24,7 +24,6 @@ pub struct StartupConfig {
     pub max_bots: usize,
     pub client_host: Option<String>,
     pub client_port: u16,
-    pub game_server_secret: Option<String>,
     pub matchmaking: Option<MatchmakingConfig>,
     pub room_empty_timeout: Duration,
     pub auth_timeout: Duration,
@@ -52,11 +51,11 @@ pub enum MasterDisconnectPolicy {
 }
 
 pub struct MatchmakingConfig {
-    pub game_id: String,
     pub region: Option<String>,
     pub control_url: Url,
     pub register_url: Url,
     pub registration_key: String,
+    pub ca_cert: Option<PathBuf>,
     pub register_retry_max: u32,
     pub deregister_on_shutdown: bool,
 }
@@ -81,18 +80,9 @@ impl StartupConfig {
         }) {
             return Err(ConfigError::Invalid("CLIENT_HOST"));
         }
-        let game_server_secret = optional("GAME_SERVER_SECRET")?;
-        if game_server_secret.as_deref().is_some_and(|secret| {
-            secret.len() > 4096 || !secret.bytes().all(|byte| byte.is_ascii_graphic())
-        }) {
-            return Err(ConfigError::Invalid("GAME_SERVER_SECRET"));
-        }
         let matchmaking = if parsed("MATCHMAKING_ENABLED", false)? {
             if client_host.is_none() {
                 return Err(ConfigError::Missing("CLIENT_HOST"));
-            }
-            if game_server_secret.is_none() {
-                return Err(ConfigError::Missing("GAME_SERVER_SECRET"));
             }
             Some(MatchmakingConfig::from_env()?)
         } else {
@@ -129,7 +119,6 @@ impl StartupConfig {
             max_bots: parsed("MAX_BOTS", 500)?,
             client_host,
             client_port: nonzero("CLIENT_PORT", 7778)?,
-            game_server_secret,
             matchmaking,
             room_empty_timeout: timeout("ROOM_EMPTY_TIMEOUT_SEC", 15)?,
             auth_timeout: timeout("AUTH_TIMEOUT_SEC", 10)?,
@@ -161,11 +150,11 @@ impl MatchmakingConfig {
             return Err(ConfigError::Invalid("MM_REGISTRATION_KEY"));
         }
         Ok(Self {
-            game_id: required("GAME_ID")?,
             region: optional("REGION")?,
-            control_url: http_url("CONTROL_URL", &required("CONTROL_URL")?)?,
-            register_url: http_url("MM_REGISTER_URL", &required("MM_REGISTER_URL")?)?,
+            control_url: https_url("CONTROL_URL", &required("CONTROL_URL")?)?,
+            register_url: https_url("MM_REGISTER_URL", &required("MM_REGISTER_URL")?)?,
             registration_key,
+            ca_cert: optional("MM_CA_CERT_PATH")?.map(PathBuf::from),
             register_retry_max: parsed("REGISTER_RETRY_MAX", 30)?,
             deregister_on_shutdown: parsed("DEREGISTER_ON_SHUTDOWN", true)?,
         })
@@ -245,6 +234,14 @@ fn allowed_origins() -> Result<AllowedOrigins, ConfigError> {
         })
         .collect::<Result<_, _>>()
         .map(AllowedOrigins::List)
+}
+
+fn https_url(name: &'static str, value: &str) -> Result<Url, ConfigError> {
+    let url = http_url(name, value)?;
+    if url.scheme() != "https" {
+        return Err(ConfigError::Invalid(name));
+    }
+    Ok(url)
 }
 
 fn http_url(name: &'static str, value: &str) -> Result<Url, ConfigError> {

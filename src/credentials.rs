@@ -16,3 +16,10 @@ pub(crate) fn invite_code(sequence: u64) -> Result<String, getrandom::Error> {
         .collect();
     Ok(format!("{sequence}-{suffix}"))
 }
+
+pub(crate) fn valid_token(token: &str) -> bool {
+    token.len() == 43
+        && token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+}

@@ -4,17 +4,13 @@ use game_relay_server::config::{AdminConfig, ConfigStore, StoreError};
 use tempfile::tempdir;
 
 #[test]
-fn restores_registration_id_and_admin_overrides() {
+fn restores_admin_overrides() {
     let directory = tempdir().expect("create test state directory");
     let baseline = AdminConfig::default();
     let mut store = ConfigStore::open(directory.path(), baseline).expect("open empty store");
     assert_eq!(store.admin(), baseline);
-    assert_eq!(store.server_id(), None);
 
     let old_room = store.admin();
-    store
-        .save_server_id("relay-test-01")
-        .expect("save assigned ID");
     store
         .patch_admin(br#"{"MAX_ROOMS": 20, "ROOM_MAX_DURATION_SEC": 0}"#)
         .expect("save initial Admin overrides");
@@ -28,7 +24,6 @@ fn restores_registration_id_and_admin_overrides() {
         ..baseline
     };
     let reopened = ConfigStore::open(directory.path(), new_baseline).expect("reopen state");
-    assert_eq!(reopened.server_id(), Some("relay-test-01"));
     assert_eq!(
         reopened.admin(),
         AdminConfig {
@@ -99,12 +94,9 @@ fn failed_atomic_replacement_leaves_loaded_state_and_allows_retry() {
     let initial = store
         .patch_admin(br#"{"MAX_ROOMS": 30}"#)
         .expect("save Admin overrides");
-    store
-        .save_server_id("relay-test-01")
-        .expect("save assigned ID");
 
     // Force the rename to fail even when the test runs as an administrator.
-    for file in ["admin_config.json", "server_id"] {
+    for file in ["admin_config.json"] {
         let target = directory.path().join(file);
         let backup = directory.path().join(format!("{file}.bak"));
         fs::rename(&target, &backup).expect("set aside the existing state file");
@@ -114,13 +106,8 @@ fn failed_atomic_replacement_leaves_loaded_state_and_allows_retry() {
         store.patch_admin(br#"{"MAX_ROOMS": 60}"#),
         Err(StoreError::WriteFailed)
     );
-    assert_eq!(
-        store.save_server_id("relay-test-02"),
-        Err(StoreError::WriteFailed)
-    );
     assert_eq!(store.admin(), initial);
-    assert_eq!(store.server_id(), Some("relay-test-01"));
-    for file in ["admin_config.json", "server_id"] {
+    for file in ["admin_config.json"] {
         let target = directory.path().join(file);
         let backup = directory.path().join(format!("{file}.bak"));
         fs::remove_dir(&target).expect("unblock replacement");
@@ -134,5 +121,4 @@ fn failed_atomic_replacement_leaves_loaded_state_and_allows_retry() {
         ConfigStore::open(directory.path(), AdminConfig::default()).expect("reopen store");
     assert_eq!(reopened.admin().max_rooms, 30);
     assert_eq!(reopened.admin().room_max_players, 10);
-    assert_eq!(reopened.server_id(), Some("relay-test-01"));
 }

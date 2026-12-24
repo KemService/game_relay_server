@@ -1,14 +1,14 @@
-# 11. Đăng ký và hủy đăng ký
+# 11. Đăng ký, xác thực và cập nhật trạng thái
 
 Phụ thuộc: [10](10-control-api.md).
 
 ## Thực hiện
 
-- Khởi động listener cần cho kiểm tra Health trước khi đăng ký. Gửi danh sách URL Health, Accept, Config, Drain, Resume và các endpoint lifecycle khi đã triển khai.
-- Đăng ký lần đầu bỏ `server_id`, đọc ID trong HTTP 201 rồi lưu vào `DATA_DIR`. Đăng ký lại gửi ID đã lưu và xử lý HTTP 200.
-- Dùng timeout rõ ràng, retries có giới hạn cho lỗi phù hợp và không gửi heartbeat định kỳ. Khi tắt êm, hủy đăng ký theo cấu hình.
+- Bật listener control và lưu mã xác nhận trước khi đăng ký qua HTTPS. Gửi các callback HTTPS theo contract Matchmaking.
+- Sau HTTP 201, chờ Matchmaking gọi Verify khi duyệt. Lưu secret trước khi trả 204. Phát lại cùng mã xác nhận và secret trả lại 204.
+- Khi runtime đã xác thực khởi động lại, báo `/online`. Khi tắt êm, gọi `/deregister` theo cấu hình. Dùng timeout và retry hữu hạn, không gửi heartbeat.
 
 ## Hoàn thành khi
 
-- Thay container hoặc khởi động lại binary vẫn dùng cùng ID và được gọi Health theo URL đã công bố.
-- Log và lỗi không chứa Registration Key. Tắt êm chuyển bản ghi Matchmaking offline khi hủy đăng ký thành công.
+- Thay container với cùng volume giữ được danh tính và quyền truy cập API control.
+- Log và lỗi giữ kín Registration Key, mã xác nhận và secret.

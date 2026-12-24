@@ -51,12 +51,10 @@ fn direct_rooms_and_matchmaking_can_be_enabled_independently() {
         relay(data.path())
             .env("DIRECT_ROOMS_ENABLED", "false")
             .env("MATCHMAKING_ENABLED", "true")
-            .env("GAME_SERVER_SECRET", "test-only")
             .env("CLIENT_HOST", "relay.example")
             .env("CLIENT_PORT", "7788")
             .env("PUBLIC_WS_SECURE", "true")
-            .env("GAME_ID", "demo")
-            .env("CONTROL_URL", "http://relay.example:9000")
+            .env("CONTROL_URL", "https://relay.example:9000")
             .env("MM_REGISTER_URL", "https://matchmaking.example")
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
     );
@@ -87,6 +85,6 @@ fn startup_requires_matchmaking_credentials_only_when_enabled() {
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&output.stderr).trim_end(),
-        "[ERROR] GAME_SERVER_SECRET is required when MATCHMAKING_ENABLED=true."
+        "[ERROR] MM_REGISTRATION_KEY is required when MATCHMAKING_ENABLED=true."
     );
 }
