@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Đăng ký quản trị</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body>
+  <main>
+    <section class="card">
+      <h1>Đăng ký tài khoản</h1>
+      <p class="muted">Tài khoản mới sẽ chờ root duyệt trước khi vào trang vận hành.</p>
+      <form id="register-form">
+        <label for="username">Tên đăng nhập</label>
+        <input id="username" name="username" autocomplete="username" required>
+        <label for="password">Mật khẩu</label>
+        <input id="password" name="password" type="password" autocomplete="new-password" required>
+        <p class="error" id="error"></p>
+        <button type="submit">Đăng ký</button>
+      </form>
+      <p><a href="/admin/login">Đã có tài khoản? Đăng nhập</a></p>
+    </section>
+  </main>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

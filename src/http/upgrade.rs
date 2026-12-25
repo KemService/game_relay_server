@@ -48,7 +48,7 @@ pub(super) async fn websocket(
             ErrorCode::ServiceUnavailable,
         );
     };
-    let limits = state.session;
+    let limits = state.session_limits();
     let max = limits.max_packet_size;
     upgrade
         .max_message_size(max)

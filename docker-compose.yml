@@ -9,6 +9,7 @@ services:
       CONTROL_LISTEN_ADDR: "0.0.0.0:9000"
     ports:
       - "${PUBLIC_PORT:-7778}:7778"
+      - "${CONTROL_PORT:-9000}:9000"
     volumes:
       - relay-data:/data
     stop_grace_period: "${SHUTDOWN_GRACE_SEC:-10}s"

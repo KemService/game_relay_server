@@ -2,7 +2,13 @@ mod allocation;
 mod lifecycle;
 mod session;
 
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicU64, AtomicUsize},
+    },
+    time::Duration,
+};
 
 use bytes::Bytes;
 use serde_json::Value;
@@ -16,10 +22,10 @@ use super::RoomManager;
 fn manager() -> RoomManager {
     RoomManager {
         registry: Arc::default(),
-        max_players: 500,
-        max_bots: 500,
+        max_players: Arc::new(AtomicUsize::new(500)),
+        max_bots: Arc::new(AtomicUsize::new(500)),
         inbox_size: 8,
-        empty_timeout: Duration::from_secs(3),
+        empty_timeout_sec: Arc::new(AtomicU64::new(3)),
         master_timeout: Duration::from_secs(2),
         reconnect_grace: Duration::from_secs(3),
         pre_master_capacity: 128,

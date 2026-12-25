@@ -139,18 +139,18 @@ impl RoomManager {
         let reserved_players = registry
             .reserved_players
             .checked_add(players)
-            .filter(|&total| total <= self.max_players)
+            .filter(|&total| total <= self.player_limit())
             .ok_or(RoomError::ServerFull)?;
         let reserved_bots = registry
             .reserved_bots
             .checked_add(bots)
-            .filter(|&total| total <= self.max_bots)
+            .filter(|&total| total <= self.bot_limit())
             .ok_or(RoomError::ServerFull)?;
         let deadlines = actor::Deadlines::new(
             Instant::now(),
             &mode,
             admin,
-            self.empty_timeout,
+            self.empty_timeout(),
             self.master_timeout,
             self.reconnect_grace,
         )?;

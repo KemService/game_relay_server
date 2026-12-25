@@ -25,8 +25,81 @@ use tokio_tungstenite::{
 
 pub(super) fn relay(data_dir: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_game_relay_server"));
-    command.env_clear().env("DATA_DIR", data_dir);
     command
+        .env_clear()
+        .env("DATA_DIR", data_dir)
+        .env("ADMIN_ROOT_USERNAME", "relayroot")
+        .env("ADMIN_ROOT_PASSWORD", "root-pass-1");
+    command
+}
+
+pub(super) fn sqlite(data_dir: &Path) -> rusqlite::Connection {
+    rusqlite::Connection::open(data_dir.join("relay.sqlite")).expect("open relay.sqlite")
+}
+
+pub(super) fn enrollment(data_dir: &Path) -> Option<(String, Option<String>, bool)> {
+    let connection = sqlite(data_dir);
+    connection
+        .query_row(
+            "SELECT verification_code, server_secret, submitted FROM enrollment WHERE id = 1",
+            [],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, i64>(2)? != 0,
+                ))
+            },
+        )
+        .ok()
+}
+
+pub(super) fn seed_enrollment(
+    data_dir: &Path,
+    verification_code: &str,
+    server_secret: Option<&str>,
+    submitted: bool,
+) {
+    std::fs::create_dir_all(data_dir).expect("create data dir");
+    let connection = sqlite(data_dir);
+    connection
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY);
+             CREATE TABLE IF NOT EXISTS admin_overrides (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS enrollment (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                verification_code TEXT NOT NULL,
+                server_secret TEXT,
+                submitted INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS admission (id INTEGER PRIMARY KEY CHECK (id = 1), paused INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS admin_accounts (
+                username TEXT PRIMARY KEY,
+                password_hash TEXT NOT NULL,
+                is_root INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                permission TEXT,
+                created_at TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS admin_sessions (
+                token TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                FOREIGN KEY (username) REFERENCES admin_accounts(username) ON DELETE CASCADE
+             );",
+        )
+        .expect("create sqlite schema");
+    connection
+        .execute(
+            "INSERT INTO enrollment (id, verification_code, server_secret, submitted)
+             VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+                verification_code = excluded.verification_code,
+                server_secret = excluded.server_secret,
+                submitted = excluded.submitted",
+            rusqlite::params![verification_code, server_secret, submitted as i64],
+        )
+        .expect("seed enrollment");
 }
 
 pub(super) struct RunningRelay {
@@ -136,21 +209,24 @@ pub(super) fn post_json(
     body: &str,
     bearer: Option<&str>,
 ) -> (String, Value) {
-    request_json("POST", address, path, body, bearer)
+    request_json("POST", address, path, body, bearer, None, false)
 }
 
 pub(super) fn get_control(server: &RunningRelay, path: &str, bearer: &str) -> Value {
-    let (headers, payload) = request_json("GET", server.control, path, "", Some(bearer));
+    let (headers, payload) =
+        request_json("GET", server.control, path, "", Some(bearer), None, false);
     assert!(headers.starts_with("HTTP/1.1 200 "));
     payload
 }
 
-fn request_json(
+pub(super) fn request_json(
     method: &str,
     address: SocketAddr,
     path: &str,
     body: &str,
     bearer: Option<&str>,
+    cookie: Option<&str>,
+    origin: bool,
 ) -> (String, Value) {
     let limit = Some(Duration::from_secs(2));
     let mut connection =
@@ -164,8 +240,16 @@ fn request_json(
     let auth = bearer.map_or_else(String::new, |token| {
         format!("Authorization: Bearer {token}\r\n")
     });
+    let cookie = cookie.map_or_else(String::new, |token| {
+        format!("Cookie: relay_admin={token}\r\n")
+    });
+    let origin = if origin {
+        format!("Origin: http://{address}\r\n")
+    } else {
+        String::new()
+    };
     let request = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{auth}\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{auth}{cookie}{origin}\r\n{body}",
         body.len()
     );
     connection
@@ -180,12 +264,28 @@ fn request_json(
         .expect("split create response");
     (
         headers.to_owned(),
-        if headers.starts_with("HTTP/1.1 204 ") && body.is_empty() {
+        if (headers.starts_with("HTTP/1.1 204 ") || body.is_empty()) && body.is_empty() {
+            Value::Null
+        } else if body.is_empty() {
             Value::Null
         } else {
-            serde_json::from_str(body).expect("decode HTTP response")
+            serde_json::from_str(body).unwrap_or(Value::Null)
         },
     )
+}
+
+pub(super) fn cookie_from(headers: &str) -> String {
+    headers
+        .lines()
+        .find_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("set-cookie: ")
+                .or_else(|| line.strip_prefix("Set-Cookie: "))
+        })
+        .and_then(|value| value.split(';').next())
+        .and_then(|pair| pair.strip_prefix("relay_admin="))
+        .expect("session cookie")
+        .to_owned()
 }
 
 pub(super) async fn direct_reply(socket: &mut ClientSocket, input: Message) -> Value {

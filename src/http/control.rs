@@ -5,7 +5,7 @@ use bytes::Bytes;
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, FromRequest, Path, Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -16,18 +16,15 @@ use subtle::ConstantTimeEq;
 use tokio::time::timeout;
 
 use crate::{
-    config::{AdminConfig, StoreError},
+    config::{AccountStatus, AdminConfig, AdminPermission, StoreError},
     room::{AcceptedMatch, MatchMember, RoomError},
 };
 
-use super::{PublicState, lifecycle::Operation};
+use super::{PublicState, admin, lifecycle::Operation};
 
 pub(super) fn router(state: Arc<PublicState>) -> Router {
-    Router::new()
-        .route(
-            "/internal/rooms/accept",
-            post(accept).layer(DefaultBodyLimit::max(1024 * 1024)),
-        )
+    let matchmaking = state.startup.matchmaking.is_some();
+    let mut router = Router::new()
         .route("/internal/health", get(health))
         .route("/internal/config", get(get_config).patch(patch_config))
         .route("/internal/drain", post(drain))
@@ -37,11 +34,25 @@ pub(super) fn router(state: Arc<PublicState>) -> Router {
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             authorize,
-        ))
-        .route(
-            "/api/internal/matchmaking/verify",
-            post(verify).layer(DefaultBodyLimit::max(512)),
-        )
+        ));
+    if matchmaking {
+        router = router
+            .route(
+                "/internal/rooms/accept",
+                post(accept)
+                    .layer(DefaultBodyLimit::max(1024 * 1024))
+                    .route_layer(middleware::from_fn_with_state(
+                        Arc::clone(&state),
+                        authorize_matchmaking,
+                    )),
+            )
+            .route(
+                "/api/internal/matchmaking/verify",
+                post(verify).layer(DefaultBodyLimit::max(512)),
+            );
+    }
+    router
+        .merge(admin::router(Arc::clone(&state)))
         .with_state(state)
 }
 
@@ -82,7 +93,7 @@ async fn accept(State(state): State<Arc<PublicState>>, request: Request) -> Resp
         );
     };
     let Ok(Ok(Json(body))) = timeout(
-        state.session.auth_timeout,
+        state.auth_timeout(),
         Json::<Box<RawValue>>::from_request(request, &state),
     )
     .await
@@ -133,8 +144,57 @@ async fn authorize(
     request: Request,
     next: Next,
 ) -> Response {
-    let authenticated = authorized(request.headers(), state.store().server_secret());
-    if authenticated {
+    let secret = state.store.server_secret();
+    if authorized(request.headers(), secret.as_deref()) {
+        return next.run(request).await;
+    }
+    let Some(token) = admin::session_token(request.headers()) else {
+        return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+    };
+    let session = match state.store.session(&token).await {
+        Ok(Some(session)) => session,
+        Ok(None) => {
+            return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+        }
+        Err(_) => {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "Internal error",
+            );
+        }
+    };
+    if session.status != AccountStatus::Active && !session.is_root {
+        return error(StatusCode::FORBIDDEN, "FORBIDDEN", "Forbidden");
+    }
+    let view_only = !session.is_root && session.permission == Some(AdminPermission::View);
+    let read = request.method() == Method::GET
+        && matches!(
+            request.uri().path(),
+            "/internal/health" | "/internal/config"
+        );
+    if view_only && !read {
+        return error(StatusCode::FORBIDDEN, "FORBIDDEN", "Forbidden");
+    }
+    if !session.is_root
+        && session.permission != Some(AdminPermission::View)
+        && session.permission != Some(AdminPermission::Edit)
+    {
+        return error(StatusCode::FORBIDDEN, "FORBIDDEN", "Forbidden");
+    }
+    if request.method() != Method::GET && !admin::same_origin(request.headers()) {
+        return error(StatusCode::FORBIDDEN, "FORBIDDEN", "Forbidden");
+    }
+    next.run(request).await
+}
+
+async fn authorize_matchmaking(
+    State(state): State<Arc<PublicState>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let secret = state.store.server_secret();
+    if authorized(request.headers(), secret.as_deref()) {
         next.run(request).await
     } else {
         error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized")
@@ -164,8 +224,8 @@ async fn health(State(state): State<Arc<PublicState>>) -> Json<Envelope<Health>>
             player_count: health.counts.player_count,
             bot_count: health.counts.bot_count,
             max_matches,
-            max_players: state.startup.max_players,
-            max_bots: state.startup.max_bots,
+            max_players: state.admin().max_players,
+            max_bots: state.admin().max_bots,
             status: if health.draining {
                 "DRAINING"
             } else if health.reserved_rooms >= max_matches || health.players_full {
@@ -200,16 +260,15 @@ async fn patch_config(State(state): State<Arc<PublicState>>, request: Request) -
     {
         return invalid();
     }
-    let Ok(Ok(body)) = timeout(
-        state.session.auth_timeout,
-        Bytes::from_request(request, &state),
-    )
-    .await
+    let Ok(Ok(body)) = timeout(state.auth_timeout(), Bytes::from_request(request, &state)).await
     else {
         return invalid();
     };
-    match state.store().patch_admin(&body) {
-        Ok(config) => Json(ConfigResponse { config }).into_response(),
+    match state.store.patch_admin(&body).await {
+        Ok(config) => {
+            state.apply_admin_runtime(config);
+            Json(ConfigResponse { config }).into_response()
+        }
         Err(StoreError::InvalidPatch) => invalid(),
         Err(StoreError::UnknownAdminKey | StoreError::InvalidAdminValue) => error(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -231,11 +290,12 @@ struct Verification {
 }
 
 async fn verify(State(state): State<Arc<PublicState>>, request: Request) -> Response {
-    if !authorized(request.headers(), state.store().verification_code()) {
+    let verification_code = state.store.verification_code();
+    if !authorized(request.headers(), verification_code.as_deref()) {
         return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
     }
     let Ok(Ok(Json(body))) = timeout(
-        state.session.auth_timeout,
+        state.auth_timeout(),
         Json::<Box<RawValue>>::from_request(request, &state),
     )
     .await
@@ -248,21 +308,24 @@ async fn verify(State(state): State<Arc<PublicState>>, request: Request) -> Resp
     let Ok(body) = serde_json::from_str::<Verification>(body.get()) else {
         return invalid();
     };
-    let Ok(lifecycle) = state.lifecycle.lock() else {
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "INTERNAL_ERROR",
-            "Internal error",
-        );
+    let blocked = {
+        let Ok(lifecycle) = state.lifecycle.lock() else {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "Internal error",
+            );
+        };
+        lifecycle.shutting_down || !state.rooms.is_running()
     };
-    if lifecycle.shutting_down || !state.rooms.is_running() {
+    if blocked {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             "SERVICE_UNAVAILABLE",
             "Service unavailable",
         );
     }
-    match state.store().verify_enrollment(body.server_secret) {
+    match state.store.verify_enrollment(body.server_secret).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(StoreError::InvalidEnrollment) => invalid(),
         Err(StoreError::SecretAlreadySet) => error(
@@ -280,7 +343,7 @@ async fn verify(State(state): State<Arc<PublicState>>, request: Request) -> Resp
 
 async fn command(state: &Arc<PublicState>, request: Request) -> bool {
     let Ok(Ok(Json(raw))) = timeout(
-        state.session.auth_timeout,
+        state.auth_timeout(),
         Json::<Box<RawValue>>::from_request(request, state),
     )
     .await
@@ -303,22 +366,24 @@ async fn admission(state: Arc<PublicState>, request: Request, paused: bool) -> R
     if !command(&state, request).await {
         return invalid();
     }
-    let Ok(lifecycle) = state.lifecycle.lock() else {
-        return error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "INTERNAL_ERROR",
-            "Internal error",
-        );
+    let blocked = {
+        let Ok(lifecycle) = state.lifecycle.lock() else {
+            return error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "Internal error",
+            );
+        };
+        lifecycle.shutting_down || (!paused && !state.rooms.is_running())
     };
-    if lifecycle.shutting_down || (!paused && !state.rooms.is_running()) {
+    if blocked {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             "SERVICE_UNAVAILABLE",
             "Service unavailable",
         );
     }
-    let mut store = state.store();
-    if store.save_admission(paused).is_err() {
+    if state.store.save_admission(paused).await.is_err() {
         return error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "INTERNAL_ERROR",

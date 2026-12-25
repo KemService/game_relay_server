@@ -188,7 +188,9 @@ fn direct_creation_checks_json_body_and_mode_switch() {
         assert!(headers.starts_with("HTTP/1.1 400 "));
         assert_eq!(reply["error_code"], "INVALID_REQUEST");
     }
-    let disabled = RunningRelay::start(relay(data.path()).env("DIRECT_ROOMS_ENABLED", "false"));
+    let disabled_data = tempdir().expect("create test state directory");
+    let disabled =
+        RunningRelay::start(relay(disabled_data.path()).env("DIRECT_ROOMS_ENABLED", "false"));
     let (headers, reply) = post_direct(&disabled, "{}");
     assert!(headers.starts_with("HTTP/1.1 409 "));
     assert_eq!(reply["error_code"], "DIRECT_ROOMS_DISABLED");

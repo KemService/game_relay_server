@@ -11,7 +11,7 @@
 - **Không in ra log hoặc trả về trong thông báo lỗi** các dữ liệu nhạy cảm: `join_token`, `reconnect_token`, `GAME_SERVER_SECRET`, `MM_REGISTRATION_KEY`, stack trace nội bộ.
 - **Không tin dữ liệu từ mạng:** kiểm tra phiên bản lúc mở WebSocket. Kiểm tra độ dài, opcode và payload trên mọi khung tin nhị phân, kiểm tra kích thước trước khi cấp phát và giới hạn mọi chuỗi đầu vào.
 - So sánh Bearer `GAME_SERVER_SECRET` theo constant-time và sinh token bằng CSPRNG.
-- Cổng control nội bộ (`CONTROL_LISTEN_ADDR`) không được publish ra Internet trong `docker-compose.yml`.
+- Cổng control (`CONTROL_LISTEN_ADDR`) được publish trong `docker-compose.yml` để mở trang quản trị Admin. Không đưa secret, mật khẩu, cookie phiên hay hash ra log/lỗi.
 - **Không chạy lệnh phá hủy** (`git reset --hard`, `git push --force`, xóa dữ liệu/volume) khi chưa được hỏi xác nhận.
 
 ## Kỷ luật code

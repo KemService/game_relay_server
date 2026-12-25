@@ -1,5 +1,6 @@
 //! HTTP endpoints for game clients.
 
+mod admin;
 mod control;
 mod direct;
 mod lifecycle;
@@ -7,7 +8,11 @@ mod upgrade;
 
 pub use lifecycle::Relay;
 
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::{
     Json, Router,
@@ -31,19 +36,26 @@ const WS_PATH: &str = "/ws";
 
 struct PublicState {
     startup: crate::config::StartupConfig,
-    store: Mutex<crate::config::ConfigStore>,
+    store: crate::config::ConfigStore,
     lifecycle: Mutex<lifecycle::Lifecycle>,
     sessions: tokio::sync::watch::Sender<()>,
     admin_client: Option<reqwest::Client>,
     registered: std::sync::atomic::AtomicBool,
     connections: Arc<Semaphore>,
     session: SessionLimits,
+    auth_timeout_sec: AtomicU64,
     rooms: RoomManager,
     creates: Mutex<CreateWindow>,
+    auth_limits: Mutex<HashMap<IpAddr, AuthWindow>>,
+}
+
+struct AuthWindow {
+    started: Instant,
+    requests: u16,
 }
 
 /// Returns the name of an invalid capacity before it can reach Tokio.
-pub fn routers(config: Config) -> Result<(Router, Option<Router>), &'static str> {
+pub fn routers(config: Config) -> Result<(Router, Router), &'static str> {
     Relay::new(config).map(|relay| relay.routers())
 }
 
@@ -57,11 +69,12 @@ impl Relay {
             return Err("PEER_OUTBOUND_QUEUE_SIZE");
         }
         let connections = Arc::new(Semaphore::new(startup.max_connections));
-        let rooms = RoomManager::new(startup).map_err(|_| "ROOM_INBOX_SIZE")?;
+        let admin = config.store.admin();
+        let rooms = RoomManager::new(startup, admin).map_err(|_| "ROOM_INBOX_SIZE")?;
         let session = SessionLimits {
             max_packet_size: startup.max_packet_size_bytes,
             outbound_capacity: startup.peer_outbound_queue_size,
-            auth_timeout: startup.auth_timeout,
+            auth_timeout: Duration::from_secs(admin.auth_timeout_sec),
             idle_timeout: startup.ws_idle_timeout,
             ping_interval: startup.ws_ping_interval,
             packets_per_sec: startup.max_packets_per_sec,
@@ -76,28 +89,26 @@ impl Relay {
         rooms.set_draining(config.store.admission());
         Ok(Self(Arc::new(PublicState {
             startup: config.startup,
-            store: Mutex::new(config.store),
+            store: config.store,
             lifecycle: Mutex::default(),
             sessions: tokio::sync::watch::channel(()).0,
             admin_client,
             registered: std::sync::atomic::AtomicBool::new(false),
             connections,
             session,
+            auth_timeout_sec: AtomicU64::new(admin.auth_timeout_sec),
             rooms,
             creates: Mutex::new(CreateWindow {
                 started: Instant::now(),
                 requests: 0,
             }),
+            auth_limits: Mutex::new(HashMap::new()),
         })))
     }
 
-    pub fn routers(&self) -> (Router, Option<Router>) {
+    pub fn routers(&self) -> (Router, Router) {
         let state = Arc::clone(&self.0);
-        let control = state
-            .startup
-            .matchmaking
-            .is_some()
-            .then(|| control::router(Arc::clone(&state)));
+        let control = control::router(Arc::clone(&state));
         let public = Router::new()
             .route("/healthz", get(health))
             .route("/api/protocols", get(protocols))
@@ -136,12 +147,52 @@ async fn protocols(State(state): State<Arc<PublicState>>) -> Json<ApiResult<Disc
 }
 
 impl PublicState {
-    fn store(&self) -> std::sync::MutexGuard<'_, crate::config::ConfigStore> {
-        self.store.lock().unwrap_or_else(|error| error.into_inner())
+    fn admin(&self) -> crate::config::AdminConfig {
+        self.store.admin()
     }
 
-    fn admin(&self) -> crate::config::AdminConfig {
-        self.store().admin()
+    fn auth_timeout(&self) -> Duration {
+        Duration::from_secs(self.auth_timeout_sec.load(Ordering::Relaxed))
+    }
+
+    fn session_limits(&self) -> SessionLimits {
+        SessionLimits {
+            auth_timeout: self.auth_timeout(),
+            ..self.session
+        }
+    }
+
+    fn apply_admin_runtime(&self, admin: crate::config::AdminConfig) {
+        self.rooms.apply_admin_limits(admin);
+        self.auth_timeout_sec
+            .store(admin.auth_timeout_sec, Ordering::Relaxed);
+    }
+
+    fn allow_auth(&self, ip: IpAddr) -> bool {
+        const LIMIT: u16 = 30;
+        const MAX_IPS: usize = 1024;
+        let mut limits = self
+            .auth_limits
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        limits.retain(|_, window| now.duration_since(window.started).as_secs() < 60);
+        if !limits.contains_key(&ip) && limits.len() >= MAX_IPS {
+            return false;
+        }
+        let window = limits.entry(ip).or_insert(AuthWindow {
+            started: now,
+            requests: 0,
+        });
+        if now.duration_since(window.started).as_secs() >= 60 {
+            window.started = now;
+            window.requests = 0;
+        }
+        if window.requests >= LIMIT {
+            return false;
+        }
+        window.requests += 1;
+        true
     }
 }
 

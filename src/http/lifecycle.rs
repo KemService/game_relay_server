@@ -61,7 +61,7 @@ impl Relay {
             else {
                 return;
             };
-            let secret = state.store().server_secret().map(str::to_owned);
+            let secret = state.store.server_secret();
             if let Some(secret) = secret
                 && matchmaking::offline(client, config, &secret).await.is_err()
             {
@@ -141,7 +141,7 @@ impl PublicState {
             if !self.rooms.is_running() {
                 return false;
             }
-            let secret = self.store().server_secret().map(str::to_owned);
+            let secret = self.store.server_secret();
             if let Some(secret) = secret {
                 match matchmaking::online(client, config, &secret).await {
                     Ok(()) => {
@@ -153,11 +153,9 @@ impl PublicState {
                             Level::Warn,
                             "Matchmaking rejected stored credential; re-registering.",
                         );
-                        if self.store().abandon_runtime_credentials().is_err() {
-                            logger.log(
-                                Level::Error,
-                                "Could not save Matchmaking enrollment state.",
-                            );
+                        if self.store.abandon_runtime_credentials().await.is_err() {
+                            logger
+                                .log(Level::Error, "Could not save Matchmaking enrollment state.");
                             return false;
                         }
                     }
@@ -172,20 +170,17 @@ impl PublicState {
                 }
             }
             let code = {
-                let mut store = self.store();
-                if store.server_secret().is_some() {
+                if self.store.server_secret().is_some() {
                     None
-                } else if store.enrollment_submitted() {
+                } else if self.store.enrollment_submitted() {
                     // A previously accepted registration is waiting for Verify.
                     return true;
                 } else {
-                    match store.prepare_enrollment() {
+                    match self.store.prepare_enrollment().await {
                         Ok(code) => Some(code),
                         Err(_) => {
-                            logger.log(
-                                Level::Error,
-                                "Could not save Matchmaking enrollment state.",
-                            );
+                            logger
+                                .log(Level::Error, "Could not save Matchmaking enrollment state.");
                             return false;
                         }
                     }
@@ -196,11 +191,10 @@ impl PublicState {
             };
             let result = matchmaking::register(client, config, &code).await;
             {
-                let mut store = self.store();
-                if store.server_secret().is_some() {
+                if self.store.server_secret().is_some() {
                     return true;
                 }
-                if result.is_ok() && store.mark_enrollment_submitted().is_err() {
+                if result.is_ok() && self.store.mark_enrollment_submitted().await.is_err() {
                     logger.log(Level::Error, "Could not save Matchmaking enrollment state.");
                     return false;
                 }

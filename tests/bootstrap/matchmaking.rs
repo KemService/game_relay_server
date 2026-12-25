@@ -3,8 +3,8 @@ use tempfile::tempdir;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use super::support::{
-    RunningRelay, assert_ws_rejection, command, connect_ws, direct_reply, get_control, post_direct,
-    post_json, relay,
+    RunningRelay, assert_ws_rejection, command, connect_ws, direct_reply, enrollment, get_control,
+    post_direct, post_json, relay,
 };
 
 #[tokio::test]
@@ -40,26 +40,21 @@ async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
             .env("MAX_BOTS", "1"),
     );
     const VERIFY: &str = "/api/internal/matchmaking/verify";
-    let state_file = data.path().join("matchmaking_enrollment.json");
-    let enrollment = (0..100)
+    let code = (0..100)
         .find_map(|_| {
-            let result = std::fs::read(&state_file).ok();
+            let result = enrollment(data.path()).map(|row| row.0);
             if result.is_none() {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             result
         })
         .expect("enrollment code is persisted");
-    let enrollment: serde_json::Value = serde_json::from_slice(&enrollment).expect("enrollment");
-    let code = enrollment["verification_code"]
-        .as_str()
-        .expect("verification code");
     let verify_body = json!({"server_secret": SECRET}).to_string();
     for (address, auth, status) in [
-        (server.address, code, "404"),
+        (server.address, code.as_str(), "404"),
         (server.control, "wrong", "401"),
-        (server.control, code, "204"),
-        (server.control, code, "204"),
+        (server.control, code.as_str(), "204"),
+        (server.control, code.as_str(), "204"),
     ] {
         assert!(
             post_json(address, VERIFY, &verify_body, Some(auth))
@@ -67,6 +62,7 @@ async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
                 .starts_with(&format!("HTTP/1.1 {status} "))
         );
     }
+    let code = code.as_str();
     let other_secret = json!({"server_secret":"B".repeat(43)}).to_string();
     assert!(
         post_json(server.control, VERIFY, &other_secret, Some(code))

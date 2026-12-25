@@ -60,7 +60,7 @@ pub(super) async fn create_direct(
         return error(StatusCode::TOO_MANY_REQUESTS, ErrorCode::RateLimited);
     }
     let Ok(Ok(Json(body))) = timeout(
-        state.session.auth_timeout,
+        state.auth_timeout(),
         Json::<Box<RawValue>>::from_request(request, &state),
     )
     .await

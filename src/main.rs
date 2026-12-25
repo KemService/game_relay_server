@@ -7,7 +7,7 @@ use tokio::net::TcpListener;
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let config = match Config::from_env() {
+    let config = match Config::from_env().await {
         Ok(config) => config,
         Err(error) => {
             Logger::new(Level::Info).log_config_error(&error);
@@ -26,14 +26,9 @@ async fn main() -> ExitCode {
         }
     };
     let (public, control) = relay.routers();
-    let control = if let Some(router) = control {
-        let Ok(listener) = TcpListener::bind(control_address).await else {
-            logger.log(Level::Error, "Could not bind CONTROL_LISTEN_ADDR.");
-            return ExitCode::FAILURE;
-        };
-        Some((listener, router))
-    } else {
-        None
+    let Ok(control_listener) = TcpListener::bind(control_address).await else {
+        logger.log(Level::Error, "Could not bind CONTROL_LISTEN_ADDR.");
+        return ExitCode::FAILURE;
     };
     let Ok(listener) = TcpListener::bind(address).await else {
         logger.log(Level::Error, "Could not bind PUBLIC_LISTEN_ADDR.");
@@ -42,9 +37,13 @@ async fn main() -> ExitCode {
 
     let mut listeners = tokio::task::JoinSet::new();
     listeners.spawn(async move { axum::serve(listener, public).await });
-    if let Some((listener, router)) = control {
-        listeners.spawn(async move { axum::serve(listener, router).await });
-    }
+    listeners.spawn(async move {
+        axum::serve(
+            control_listener,
+            control.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+        )
+        .await
+    });
 
     logger.log(Level::Info, "Relay public listener ready.");
     relay.start_registration();

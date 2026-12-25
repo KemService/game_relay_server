@@ -6,7 +6,10 @@ use std::fmt;
 
 pub use admin::AdminConfig;
 pub use startup::{AllowedOrigins, MasterDisconnectPolicy, MatchmakingConfig, StartupConfig};
-pub use state::{ConfigStore, StoreError};
+pub use state::{
+    AccountError, AccountStatus, AdminAccount, AdminPermission, AdminSession, ConfigStore,
+    SESSION_TTL_SECS, StoreError,
+};
 
 pub struct Config {
     pub startup: StartupConfig,
@@ -27,6 +30,12 @@ impl fmt::Display for ConfigError {
                 formatter.write_str("Invalid LOG_LEVEL. Expected debug, info, warn, or error.")
             }
             Self::Invalid(name) => write!(formatter, "Invalid configuration value for {name}."),
+            Self::Missing(name @ ("ADMIN_ROOT_USERNAME" | "ADMIN_ROOT_PASSWORD")) => {
+                write!(
+                    formatter,
+                    "{name} is required when the database has no root account."
+                )
+            }
             Self::Missing(name) => {
                 write!(
                     formatter,
@@ -40,11 +49,52 @@ impl fmt::Display for ConfigError {
 
 impl std::error::Error for ConfigError {}
 
+fn optional_env(name: &'static str) -> Result<Option<String>, ConfigError> {
+    match std::env::var(name) {
+        Ok(value) if value.trim().is_empty() => Ok(None),
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(ConfigError::Invalid(name)),
+    }
+}
+
 impl Config {
-    pub fn from_env() -> Result<Self, ConfigError> {
+    pub async fn from_env() -> Result<Self, ConfigError> {
         let startup = StartupConfig::from_env()?;
-        let admin = AdminConfig::from_env()?;
-        let store = ConfigStore::open(&startup.data_dir, admin).map_err(ConfigError::Stored)?;
+        let seed =
+            if ConfigStore::needs_admin_seed(&startup.data_dir).map_err(ConfigError::Stored)? {
+                AdminConfig::from_env()?
+            } else {
+                AdminConfig::default()
+            };
+        let store = ConfigStore::open(&startup.data_dir, seed)
+            .await
+            .map_err(ConfigError::Stored)?;
+        let root_username = optional_env("ADMIN_ROOT_USERNAME")?;
+        let root_password = optional_env("ADMIN_ROOT_PASSWORD")?;
+        store
+            .bootstrap_root(root_username.as_deref(), root_password.as_deref())
+            .await
+            .map_err(|error| match error {
+                StoreError::MissingRootCredentials => {
+                    if root_username.is_none() {
+                        ConfigError::Missing("ADMIN_ROOT_USERNAME")
+                    } else {
+                        ConfigError::Missing("ADMIN_ROOT_PASSWORD")
+                    }
+                }
+                StoreError::InvalidRootCredentials => {
+                    if root_username
+                        .as_deref()
+                        .is_none_or(|username| username.len() < 3)
+                    {
+                        ConfigError::Invalid("ADMIN_ROOT_USERNAME")
+                    } else {
+                        ConfigError::Invalid("ADMIN_ROOT_PASSWORD")
+                    }
+                }
+                other => ConfigError::Stored(other),
+            })?;
         Ok(Self { startup, store })
     }
 }

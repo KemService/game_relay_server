@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Quản trị Relay</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body>
+  <header>
+    <strong>Quản trị Relay</strong>
+    <nav id="nav"></nav>
+  </header>
+  <main>
+    <p class="error" id="error"></p>
+    <section class="card">
+      <h1>Trạng thái server</h1>
+      <div class="grid" id="health"></div>
+      <div class="row" id="controls"></div>
+    </section>
+    <section class="card">
+      <h2>Cấu hình</h2>
+      <div id="config"></div>
+      <button type="button" id="edit-config" class="hidden">Sửa</button>
+    </section>
+  </main>
+  <div class="modal hidden" id="config-modal">
+    <section class="card">
+      <h2>Sửa cấu hình</h2>
+      <form id="config-form"></form>
+      <p class="error" id="config-error"></p>
+      <div class="row">
+        <button type="submit" form="config-form">Lưu</button>
+        <button type="button" class="secondary" id="cancel-config">Hủy</button>
+      </div>
+    </section>
+  </div>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

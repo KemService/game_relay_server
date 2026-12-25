@@ -11,8 +11,8 @@ use super::{RoomManager, direct, manager, matchmaking, player};
 #[tokio::test(start_paused = true)]
 async fn accept_replay_keeps_original_ttl_and_drain_only_blocks_new_matches() {
     let rooms = RoomManager {
-        max_players: 3,
-        max_bots: 1,
+        max_players: Arc::new(std::sync::atomic::AtomicUsize::new(3)),
+        max_bots: Arc::new(std::sync::atomic::AtomicUsize::new(1)),
         ..manager()
     };
     let admin = AdminConfig {
@@ -112,7 +112,7 @@ async fn accept_replay_keeps_original_ttl_and_drain_only_blocks_new_matches() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn both_flows_compete_for_the_same_reserved_player_slots() {
     let rooms = RoomManager {
-        max_players: 2,
+        max_players: Arc::new(std::sync::atomic::AtomicUsize::new(2)),
         ..manager()
     };
     let admin = AdminConfig {

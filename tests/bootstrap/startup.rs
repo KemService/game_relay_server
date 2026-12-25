@@ -1,7 +1,4 @@
-use std::{
-    net::TcpStream,
-    time::Duration,
-};
+use std::{net::TcpStream, time::Duration};
 
 use serde_json::json;
 use tempfile::tempdir;
@@ -41,9 +38,9 @@ fn invalid_log_level_reports_only_a_fixed_diagnostic() {
 
 #[test]
 fn direct_rooms_and_matchmaking_can_be_enabled_independently() {
-    let data = tempdir().expect("create test state directory");
+    let direct_data = tempdir().expect("create test state directory");
     let direct_only = RunningRelay::start(
-        relay(data.path())
+        relay(direct_data.path())
             .env("DIRECT_ROOMS_ENABLED", "true")
             .env("MATCHMAKING_ENABLED", "false")
             .env("ROOM_MAX_DURATION_SEC", "0"),
@@ -52,8 +49,9 @@ fn direct_rooms_and_matchmaking_can_be_enabled_independently() {
     assert_eq!(discovery["data"]["direct_rooms_enabled"], true);
     assert_eq!(discovery["data"]["matchmaking_enabled"], false);
 
+    let matchmaking_data = tempdir().expect("create test state directory");
     let matchmaking_only = RunningRelay::start(
-        relay(data.path())
+        relay(matchmaking_data.path())
             .env("DIRECT_ROOMS_ENABLED", "false")
             .env("MATCHMAKING_ENABLED", "true")
             .env("CLIENT_HOST", "relay.example")
@@ -115,8 +113,43 @@ fn matchmaking_disabled_runs_direct_rooms_without_registration() {
     assert!(created["data"]["join_token"].as_str().is_some());
 
     assert!(
-        TcpStream::connect_timeout(&server.control, Duration::from_millis(200)).is_err(),
-        "control listener must stay closed when Matchmaking is disabled"
+        TcpStream::connect_timeout(&server.control, Duration::from_millis(200)).is_ok(),
+        "control listener must stay open when Matchmaking is disabled"
+    );
+    let (login_headers, _) = super::support::request_json(
+        "POST",
+        server.control,
+        "/admin/api/login",
+        r#"{"username":"relayroot","password":"root-pass-1"}"#,
+        None,
+        None,
+        false,
+    );
+    assert!(login_headers.starts_with("HTTP/1.1 200 "));
+    let cookie = super::support::cookie_from(&login_headers);
+    let (health_headers, health) = super::support::request_json(
+        "GET",
+        server.control,
+        "/internal/health",
+        "",
+        None,
+        Some(&cookie),
+        false,
+    );
+    assert!(health_headers.starts_with("HTTP/1.1 200 "));
+    assert_eq!(health["data"]["status"], "READY");
+    let (accept_headers, _) = super::support::request_json(
+        "POST",
+        server.control,
+        "/internal/rooms/accept",
+        "{}",
+        None,
+        Some(&cookie),
+        true,
+    );
+    assert!(
+        accept_headers.starts_with("HTTP/1.1 404 "),
+        "accept must stay unmounted when Matchmaking is disabled: {accept_headers}"
     );
 }
 

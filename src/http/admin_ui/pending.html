@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chờ duyệt</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body>
+  <header>
+    <strong>Chờ duyệt</strong>
+    <nav id="nav"></nav>
+  </header>
+  <main>
+    <p class="error" id="error"></p>
+    <section class="card">
+      <h1>Yêu cầu đăng ký</h1>
+      <table>
+        <thead>
+          <tr><th>Tên đăng nhập</th><th>Thời điểm đăng ký</th><th>Thao tác</th></tr>
+        </thead>
+        <tbody id="pending"></tbody>
+      </table>
+    </section>
+  </main>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

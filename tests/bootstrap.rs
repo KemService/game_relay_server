@@ -1,3 +1,5 @@
+#[path = "bootstrap/admin.rs"]
+mod admin;
 #[path = "bootstrap/direct.rs"]
 mod direct;
 #[path = "bootstrap/matchmaking.rs"]

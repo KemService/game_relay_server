@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Danh sách tài khoản</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body>
+  <header>
+    <strong>Danh sách tài khoản</strong>
+    <nav id="nav"></nav>
+  </header>
+  <main>
+    <p class="error" id="error"></p>
+    <section class="card">
+      <h1>Tài khoản đã duyệt</h1>
+      <table>
+        <thead>
+          <tr><th>Tên đăng nhập</th><th>Quyền</th><th>Trạng thái</th><th>Thao tác</th></tr>
+        </thead>
+        <tbody id="accounts"></tbody>
+      </table>
+    </section>
+  </main>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

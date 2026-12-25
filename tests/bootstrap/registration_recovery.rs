@@ -15,10 +15,9 @@ use rustls::{
     ServerConfig, ServerConnection, StreamOwned,
     pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer},
 };
-use serde_json::json;
 use tempfile::tempdir;
 
-use super::support::{RunningRelay, relay};
+use super::support::{RunningRelay, enrollment, relay, seed_enrollment};
 
 const VERIFICATION_CODE: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const SERVER_SECRET: &str = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
@@ -33,8 +32,9 @@ fn install_rustls_provider() {
 }
 
 fn write_test_tls_material(directory: &Path) -> (Vec<u8>, Vec<u8>, PathBuf) {
-    let certificate = rcgen::generate_simple_self_signed(vec!["127.0.0.1".into(), "localhost".into()])
-        .expect("generate test certificate");
+    let certificate =
+        rcgen::generate_simple_self_signed(vec!["127.0.0.1".into(), "localhost".into()])
+            .expect("generate test certificate");
     let ca_path = directory.join("ca.crt");
     fs::write(&ca_path, certificate.cert.pem()).expect("write trust anchor");
     (
@@ -46,16 +46,16 @@ fn write_test_tls_material(directory: &Path) -> (Vec<u8>, Vec<u8>, PathBuf) {
 
 fn spawn_matchmaking_mock(
     register_happened: Arc<AtomicBool>,
-    enrollment_path: PathBuf,
+    data_dir: PathBuf,
     abandoned: Arc<AtomicBool>,
     certificate_der: Vec<u8>,
     key_der: Vec<u8>,
 ) -> SocketAddr {
     install_rustls_provider();
     let config = Arc::new(
-        ServerConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
+        ServerConfig::builder_with_provider(
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
         .with_safe_default_protocol_versions()
         .expect("TLS protocol versions")
         .with_no_client_auth()
@@ -74,16 +74,10 @@ fn spawn_matchmaking_mock(
             };
             let config = Arc::clone(&config);
             let register_happened = Arc::clone(&register_happened);
-            let enrollment_path = enrollment_path.clone();
+            let data_dir = data_dir.clone();
             let abandoned = Arc::clone(&abandoned);
             thread::spawn(move || {
-                serve_mock_request(
-                    stream,
-                    config,
-                    register_happened,
-                    enrollment_path,
-                    abandoned,
-                );
+                serve_mock_request(stream, config, register_happened, data_dir, abandoned);
             });
         }
     });
@@ -94,7 +88,7 @@ fn serve_mock_request(
     stream: TcpStream,
     config: Arc<ServerConfig>,
     register_happened: Arc<AtomicBool>,
-    enrollment_path: PathBuf,
+    data_dir: PathBuf,
     abandoned: Arc<AtomicBool>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -120,11 +114,10 @@ fn serve_mock_request(
     let (status, reason) = if request.starts_with("POST /api/internal/servers/online ") {
         (401, "Unauthorized")
     } else if request.starts_with("POST /api/internal/servers/register ") {
-        if let Ok(bytes) = fs::read(&enrollment_path)
-            && let Ok(enrollment) = serde_json::from_slice::<serde_json::Value>(&bytes)
-            && enrollment["server_secret"].is_null()
-            && enrollment["submitted"] == false
-            && enrollment["verification_code"].as_str() == Some(VERIFICATION_CODE)
+        if let Some((code, secret, submitted)) = enrollment(&data_dir)
+            && secret.is_none()
+            && !submitted
+            && code == VERIFICATION_CODE
         {
             abandoned.store(true, Ordering::Release);
         }
@@ -148,21 +141,11 @@ async fn reregisters_after_matchmaking_rejects_stored_secret() {
     let (certificate_der, key_der, ca_path) = write_test_tls_material(tls_directory.path());
 
     let data = tempdir().expect("create test state directory");
-    let enrollment_path = data.path().join("matchmaking_enrollment.json");
-    fs::write(
-        &enrollment_path,
-        serde_json::to_vec(&json!({
-            "verification_code": VERIFICATION_CODE,
-            "server_secret": SERVER_SECRET,
-            "submitted": true,
-        }))
-        .expect("serialize enrollment"),
-    )
-    .expect("seed enrollment");
+    seed_enrollment(data.path(), VERIFICATION_CODE, Some(SERVER_SECRET), true);
 
     let mock = spawn_matchmaking_mock(
         Arc::clone(&register_happened),
-        enrollment_path.clone(),
+        data.path().to_path_buf(),
         Arc::clone(&abandoned),
         certificate_der,
         key_der,
@@ -206,20 +189,20 @@ async fn reregisters_after_matchmaking_rejects_stored_secret() {
 
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let enrollment: serde_json::Value =
-            serde_json::from_slice(&fs::read(&enrollment_path).expect("read enrollment"))
-                .expect("parse enrollment");
+        let enrollment = enrollment(data.path());
         if abandoned.load(Ordering::Acquire)
             && register_happened.load(Ordering::Acquire)
-            && enrollment["submitted"] == true
-            && enrollment["server_secret"].is_null()
-            && enrollment["verification_code"].as_str() == Some(VERIFICATION_CODE)
+            && enrollment
+                .as_ref()
+                .is_some_and(|(code, secret, submitted)| {
+                    *submitted && secret.is_none() && code == VERIFICATION_CODE
+                })
         {
             return;
         }
         assert!(
             std::time::Instant::now() < deadline,
-            "enrollment recovery did not finish: {enrollment}"
+            "enrollment recovery did not finish: {enrollment:?}"
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

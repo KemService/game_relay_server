@@ -24,7 +24,11 @@ set +a
 Trên Windows, đặt các biến tương ứng trong môi trường PowerShell rồi chạy
 `target/release/game_relay_server.exe`. Relay đọc biến môi trường của tiến trình.
 `DATA_DIR` mặc định là `./data`. Giữ thư mục này qua các lần khởi động để giữ
-ID, cấu hình Admin và trạng thái tạm dừng nhận trận.
+`relay.sqlite` (cấu hình Admin, enrollment Matchmaking, admission và tài khoản).
+Lần đầu `admin_overrides` trống thì Relay ghi cấu hình vận hành từ biến môi trường
+vào SQLite; các lần sau đọc cấu hình đó từ database.
+Lần đầu chưa có root thì cần `ADMIN_ROOT_USERNAME` và `ADMIN_ROOT_PASSWORD`.
+Mở trang quản trị tại `http://127.0.0.1:9000/admin`.
 
 Để chạy Direct-only, giữ `MATCHMAKING_ENABLED=false` và `DIRECT_ROOMS_ENABLED=true`.
 Không cần điền nhóm biến Matchmaking.
@@ -38,8 +42,8 @@ docker compose up -d --build
 docker compose stop
 ```
 
-Compose gắn volume `relay-data` vào `/data` và chỉ publish cổng
-`PUBLIC_PORT` cho HTTP public và WebSocket. Đặt `CLIENT_HOST` và
+Compose gắn volume `relay-data` vào `/data` và publish `PUBLIC_PORT` cùng
+`CONTROL_PORT` (mặc định 9000) cho trang quản trị. Đặt `CLIENT_HOST` và
 `CLIENT_PORT` theo địa chỉ mà client truy cập.
 
 Direct-only dùng `docker-compose.yml` với `MATCHMAKING_ENABLED=false`, không
@@ -57,8 +61,8 @@ chuyển tiếp đến listener control. Admin API và Director phải truy cậ
 riêng của proxy Matchmaking và gắn tệp PEM chỉ đọc vào container Relay.
 
 Compose dùng thời hạn dừng từ `SHUTDOWN_GRACE_SEC`. Giữ volume `relay-data`
-khi thay container: enrollment Matchmaking (`matchmaking_enrollment.json`)
-và `server_secret` nằm trong `/data`. Shutdown êm luôn best-effort gọi
+khi thay container: enrollment Matchmaking và `server_secret` nằm trong
+`/data/relay.sqlite`. Shutdown êm luôn best-effort gọi
 `POST /offline` khi Matchmaking bật và đã có `server_secret`; khởi động
 lại gọi `/online`. Nếu Matchmaking không còn nhận secret đã lưu, Relay
 tự đăng ký lại với cùng `verification_code` (trừ khi `register` trả

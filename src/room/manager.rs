@@ -7,7 +7,10 @@ mod tests;
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -25,10 +28,10 @@ pub(super) use registration::{Key, Registration};
 #[derive(Clone)]
 pub struct RoomManager {
     registry: Arc<Mutex<Registry>>,
-    max_players: usize,
-    max_bots: usize,
+    max_players: Arc<AtomicUsize>,
+    max_bots: Arc<AtomicUsize>,
     inbox_size: usize,
-    empty_timeout: Duration,
+    empty_timeout_sec: Arc<AtomicU64>,
     master_timeout: Duration,
     reconnect_grace: Duration,
     max_packet_size: usize,
@@ -67,21 +70,40 @@ pub(crate) struct RoomHealth {
 }
 
 impl RoomManager {
-    pub fn new(config: &StartupConfig) -> Result<Self, RoomError> {
+    pub fn new(config: &StartupConfig, admin: AdminConfig) -> Result<Self, RoomError> {
         if !(1..=Semaphore::MAX_PERMITS).contains(&config.room_inbox_size) {
             return Err(RoomError::InvalidAllocation);
         }
         Ok(Self {
             registry: Arc::default(),
-            max_players: config.max_players,
-            max_bots: config.max_bots,
+            max_players: Arc::new(AtomicUsize::new(admin.max_players)),
+            max_bots: Arc::new(AtomicUsize::new(admin.max_bots)),
             inbox_size: config.room_inbox_size,
-            empty_timeout: config.room_empty_timeout,
+            empty_timeout_sec: Arc::new(AtomicU64::new(admin.room_empty_timeout_sec)),
             master_timeout: config.master_join_timeout,
             reconnect_grace: config.reconnect_grace,
             max_packet_size: config.max_packet_size_bytes,
             pre_master_capacity: config.pre_master_queue_size,
         })
+    }
+
+    pub(crate) fn apply_admin_limits(&self, admin: AdminConfig) {
+        self.max_players.store(admin.max_players, Ordering::Relaxed);
+        self.max_bots.store(admin.max_bots, Ordering::Relaxed);
+        self.empty_timeout_sec
+            .store(admin.room_empty_timeout_sec, Ordering::Relaxed);
+    }
+
+    fn player_limit(&self) -> usize {
+        self.max_players.load(Ordering::Relaxed)
+    }
+
+    fn bot_limit(&self) -> usize {
+        self.max_bots.load(Ordering::Relaxed)
+    }
+
+    fn empty_timeout(&self) -> Duration {
+        Duration::from_secs(self.empty_timeout_sec.load(Ordering::Relaxed))
     }
 
     pub fn set_draining(&self, draining: bool) {
@@ -140,7 +162,7 @@ impl RoomManager {
         RoomHealth {
             counts,
             reserved_rooms: registry.rooms.len(),
-            players_full: registry.reserved_players >= self.max_players,
+            players_full: registry.reserved_players >= self.player_limit(),
             draining: registry.draining || registry.stopped,
         }
     }
