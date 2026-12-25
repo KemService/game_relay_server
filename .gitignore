@@ -39,3 +39,6 @@ rustc-ice-*.txt
 
 # Local Docker Compose wiring
 /docker-compose.override.yml
+
+# graphify generated outputs (rebuild with /graphify or graphify hook)
+/graphify-out/

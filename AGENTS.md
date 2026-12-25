@@ -23,3 +23,9 @@
 - Không dùng `.unwrap()`/`.expect()`/`panic!` trên dữ liệu đến từ mạng hoặc từ file cấu hình; trả lỗi có kiểm soát.
 - Không sửa lan sang code không liên quan.
 
+## graphify
+- Đồ thị codebase nằm tại `graphify-out/` (đã thêm vào `.gitignore`). Phạm vi quét: `.graphifyignore` (bỏ test, Docker, tooling agent).
+- Xem `graphify-out/graph.html` hoặc `GRAPH_REPORT.md`.
+- Trước khi khám phá code phức tạp: `graphify query "<câu hỏi>"`, `graphify path "A" "B"`, `graphify explain "X"`.
+- Sau khi sửa mã nguồn: `graphify update .` (AST-only, không tốn LLM).
+

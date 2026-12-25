@@ -1,0 +1,25 @@
+# graphify corpus — Rust nguồn + tài liệu thiết kế; bỏ tooling, test và ops.
+
+# Cấu hình agent / IDE (không phải runtime)
+.claude/
+.cursor/
+CLAUDE.md
+
+# Test (làm đồ thị nhiễu bởi cạnh INFERRED tới production)
+/tests/
+src/**/tests/
+
+# Docker / Compose (triển khai, không phải logic relay)
+docker-compose.yml
+docker-compose.matchmaking.yml
+docker-compose.override.yml
+Dockerfile
+.dockerignore
+
+# Artefact & pháp lý / mẫu cấu hình (không có symbol kiến trúc)
+Cargo.lock
+LICENSE
+.env.example
+
+# State local (nếu có trên disk)
+/data/
