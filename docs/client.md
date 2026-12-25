@@ -6,7 +6,7 @@ The Relay forwards opaque gameplay bytes and room events. It does not run game r
 
 ## Discover the server
 
-Public HTTP lives on the same listener as WebSocket (default port `7778`).
+Public HTTP (default port `7778`) and WebSocket (default port `7780`) are separate listeners.
 
 ### `GET /healthz`
 
@@ -34,7 +34,7 @@ Public HTTP lives on the same listener as WebSocket (default port `7778`).
       {
         "name": "ws",
         "path": "/ws",
-        "port": 7778,
+        "port": 7780,
         "secure": false,
         "subprotocol": "relay.v1"
       }
@@ -45,10 +45,15 @@ Public HTTP lives on the same listener as WebSocket (default port `7778`).
 
 - `direct_rooms_enabled` follows the Admin flag `DIRECT_ROOMS_ENABLED`.
 - `matchmaking_enabled` is `true` only after this Relay is verified with Matchmaking.
-- `port` is `CLIENT_PORT` (by default `HTTP_PORT`), the port clients should dial. It can differ from the process listen port when a proxy or Docker mapping is in front.
+- For `ws`, `port` is `CLIENT_PORT` (by default `WS_PORT`), the port clients should dial. It can differ from the process listen port when a proxy or Docker mapping is in front.
 - `secure: true` means clients should use `wss://` (`PUBLIC_WS_SECURE=true`).
 
 Build the WebSocket URL as `ws://<host>:<port>/ws` or `wss://…` from those fields. The host comes from your game backend or from the Matchmaking accept payload (`client_host` / `client_port`), not from this discovery document.
+
+`protocols` lists only the transports that accept connections right now. An operator can switch one off, or pause all new connections, at any time, so a client should:
+
+- Set a connect timeout. A KCP listener that is off, paused or full does not answer at all.
+- On a failed connect or reconnect, request `/api/protocols` again and try another listed transport. All transports share rooms, so `RECONNECT` works over any of them within `RECONNECT_GRACE_SEC`.
 
 ## Connect
 

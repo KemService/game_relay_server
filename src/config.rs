@@ -1,18 +1,22 @@
 mod admin;
 mod startup;
 mod state;
+mod transport;
 
 use std::fmt;
 
 pub use admin::AdminConfig;
 pub use startup::{
-    AllowedOrigins, ConnectionLimits, KcpSettings, MasterDisconnectPolicy, MatchmakingConfig,
-    MatchmakingSettings, MatchmakingUpdate, StartupConfig, TcpSettings, WebSocketSettings,
-    connection_fields_changed, validate_matchmaking_patch,
+    MasterDisconnectPolicy, MatchmakingConfig, MatchmakingSettings, MatchmakingUpdate,
+    StartupConfig, connection_fields_changed, validate_matchmaking_patch,
 };
 pub use state::{
     AccountError, AccountStatus, AdminAccount, AdminPermission, AdminSession, ConfigStore,
     MatchmakingStatus, SESSION_TTL_SECS, StoreError,
+};
+pub use transport::{
+    AllowedOrigins, ConnectionLimits, KcpSettings, TcpSettings, TransportSettings,
+    WebSocketSettings,
 };
 
 pub struct Config {
@@ -84,6 +88,20 @@ impl Config {
         let store = ConfigStore::open(&startup.data_dir, seed, matchmaking)
             .await
             .map_err(ConfigError::Stored)?;
+        if store.transports().is_none() {
+            let transports = TransportSettings::from_env()?;
+            transports
+                .validate(
+                    startup.max_packet_size_bytes,
+                    startup.public_listen_addr.port(),
+                    startup.control_listen_addr.port(),
+                )
+                .map_err(ConfigError::Invalid)?;
+            store
+                .save_transports(transports)
+                .await
+                .map_err(ConfigError::Stored)?;
+        }
         let root_username = optional_env("ADMIN_ROOT_USERNAME")?;
         let root_password = optional_env("ADMIN_ROOT_PASSWORD")?;
         store

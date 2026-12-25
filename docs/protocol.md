@@ -2,11 +2,11 @@
 
 This document is the wire reference for game clients. For the integration flow, see [client.md](client.md).
 
-Clients use WebSocket binary frames (unless the operator sets `ENABLE_WEB_SOCKET=false`), raw TCP when the operator sets `ENABLE_TCP=true`, or KCP over UDP with `ENABLE_KCP=true`. All share rooms, opcodes, and limits.
+Clients use WebSocket binary frames, raw TCP, or KCP over UDP, depending on which transports the operator has switched on. All share rooms, opcodes, and limits.
 
 ## Transport
 
-- Path: `/ws` on the public listener.
+- Path: `/ws` on the WebSocket listener (`WS_PORT`, default `7780`), which is separate from the HTTP API.
 - Subprotocol: `relay.v1` (required). The handshake fails with HTTP `400` and `UNSUPPORTED_VERSION` if the client does not offer it.
 - Messages: WebSocket **binary** frames. A text frame is treated as `INVALID_FRAME`.
 - Native SDKs may omit the `Origin` header. Browser clients must send an Origin allowed by `WS_ALLOWED_ORIGINS`.

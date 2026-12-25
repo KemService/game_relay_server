@@ -1,6 +1,6 @@
 //! Accept loop for raw TCP game clients.
 
-use std::{future::Future, io, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use tokio::{
     net::{TcpListener, TcpStream},
@@ -9,32 +9,26 @@ use tokio::{
 
 use crate::transport::{TcpTransport, run_peer};
 
-use super::{PublicState, Relay};
+use super::{PublicState, listeners::Kind};
 
-impl Relay {
-    /// Serves TCP peers in the same rooms as WebSocket peers.
-    pub fn serve_tcp(
-        &self,
-        listener: TcpListener,
-    ) -> impl Future<Output = io::Result<()>> + Send + 'static + use<> {
-        let state = Arc::clone(&self.0);
-        async move {
-            loop {
-                match listener.accept().await {
-                    Ok((stream, _)) => admit(&state, stream),
-                    // Usually descriptor exhaustion; back off instead of spinning.
-                    Err(_) => sleep(Duration::from_millis(100)).await,
-                }
-            }
+/// Serves TCP peers in the same rooms as WebSocket peers, until aborted.
+pub(super) async fn serve(state: Arc<PublicState>, listener: TcpListener) {
+    loop {
+        match listener.accept().await {
+            Ok((stream, _)) => admit(&state, stream),
+            // Usually descriptor exhaustion; back off instead of spinning.
+            Err(_) => sleep(Duration::from_millis(100)).await,
         }
     }
 }
 
 /// Starts a session, or drops the socket when the Relay cannot take it.
 fn admit(state: &Arc<PublicState>, stream: TcpStream) {
-    let Some(settings) = state.startup.tcp else {
+    if !state.accepting(Kind::Tcp) {
         return;
-    };
+    }
+    let running = state.running();
+    let settings = running.tcp;
     let generation = {
         let lifecycle = state
             .lifecycle
@@ -45,7 +39,7 @@ fn admit(state: &Arc<PublicState>, stream: TcpStream) {
         }
         state.sessions.subscribe()
     };
-    let Ok(permit) = Arc::clone(&state.tcp_slots).try_acquire_owned() else {
+    let Ok(permit) = Arc::clone(running.slots(Kind::Tcp)).try_acquire_owned() else {
         return;
     };
     let limits = state.session_limits(settings.connection);

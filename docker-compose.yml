@@ -11,7 +11,8 @@ services:
     ports:
       - "${HTTP_PORT:-7778}:${HTTP_PORT:-7778}"
       - "${CONTROL_PORT:-9000}:${CONTROL_PORT:-9000}"
-      # Unused unless the transport is enabled.
+      # Game transports. A port changed on Admin must be changed here too.
+      - "${WS_PORT:-7780}:${WS_PORT:-7780}"
       - "${TCP_PORT:-7777}:${TCP_PORT:-7777}"
       - "${KCP_PORT:-7779}:${KCP_PORT:-7779}/udp"
     volumes:

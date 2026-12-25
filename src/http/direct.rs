@@ -41,7 +41,7 @@ pub(super) async fn create_direct(
     State(state): State<Arc<PublicState>>,
     request: Request,
 ) -> Response {
-    if !state.rooms.is_running() {
+    if !state.rooms.is_running() || state.paused() {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::ServiceUnavailable,

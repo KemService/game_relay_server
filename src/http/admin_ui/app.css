@@ -153,6 +153,7 @@ p { margin: 0 0 12px; }
 }
 .card-head h1, .card-head h2 { margin: 0; }
 .status-chip {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -308,7 +309,7 @@ td select { max-width: 140px; }
   margin: 0;
 }
 #matchmaking-modal .card { width: min(640px, 100%); }
-#matchmaking-form input, #config-form input { max-width: none; }
+#matchmaking-form input, #config-form input, #transport-form input:not([type="checkbox"]) { max-width: none; }
 #matchmaking-controls label, .check-row {
   display: inline-flex;
   align-items: center;
@@ -316,7 +317,10 @@ td select { max-width: 140px; }
   margin: 0;
   color: var(--ink);
 }
-#config-form label.check-row { margin: 10px 0; }
+#config-form label.check-row, #transport-form label.check-row { margin: 10px 0; }
+#transport-form label.check-row { display: flex; }
+.banner { border-color: var(--warn); }
+.page-actions { justify-content: flex-end; margin-bottom: 12px; }
 .modal-actions { margin-top: 16px; }
 
 /* Toast */

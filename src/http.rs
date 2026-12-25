@@ -5,6 +5,7 @@ mod control;
 mod direct;
 mod kcp;
 mod lifecycle;
+mod listeners;
 mod tcp;
 mod upgrade;
 
@@ -32,9 +33,7 @@ use crate::room::RoomManager;
 use crate::transport::SessionLimits;
 
 use direct::{CreateWindow, create_direct};
-use upgrade::websocket;
-
-const WS_PATH: &str = "/ws";
+use listeners::{Kind, Listeners, Running, Switch, WS_PATH};
 
 struct PublicState {
     startup: crate::config::StartupConfig,
@@ -45,9 +44,10 @@ struct PublicState {
     registered: std::sync::atomic::AtomicBool,
     suppress_auto_register: AtomicBool,
     matchmaking: RwLock<crate::config::MatchmakingSettings>,
-    websocket_slots: Arc<Semaphore>,
-    tcp_slots: Arc<Semaphore>,
-    kcp_slots: Arc<Semaphore>,
+    running: RwLock<Arc<Running>>,
+    switches: [Switch; 3],
+    paused: AtomicBool,
+    listeners: tokio::sync::Mutex<Listeners>,
     session: SessionLimits,
     auth_timeout_sec: AtomicU64,
     admin_generation: Mutex<u64>,
@@ -72,21 +72,19 @@ impl Relay {
         if !(1..=Semaphore::MAX_PERMITS).contains(&startup.peer_outbound_queue_size) {
             return Err("PEER_OUTBOUND_QUEUE_SIZE");
         }
-        if startup
-            .kcp
-            .is_some_and(|kcp| startup.max_packet_size_bytes > kcp.max_message_size())
-        {
-            return Err("MAX_PACKET_SIZE_BYTES");
-        }
-        // A disabled transport gets no slots.
-        let slots = |limits: Option<ConnectionLimits>| {
-            Arc::new(Semaphore::new(
-                limits.map_or(0, |limits| limits.max_connections),
-            ))
-        };
-        let websocket_slots = slots(startup.websocket.as_ref().map(|ws| ws.connection));
-        let tcp_slots = slots(startup.tcp.map(|tcp| tcp.connection));
-        let kcp_slots = slots(startup.kcp.map(|kcp| kcp.connection));
+        let transports = config.store.transports().ok_or("transport settings")?;
+        transports.validate(
+            startup.max_packet_size_bytes,
+            startup.public_listen_addr.port(),
+            startup.control_listen_addr.port(),
+        )?;
+        let switches = [
+            transports.enable_web_socket,
+            transports.enable_tcp,
+            transports.enable_kcp,
+        ]
+        .map(Switch::new);
+        let running = Arc::new(Running::new(transports, startup.bind_ip));
         let (admin_generation, admin) = config.store.admin_snapshot();
         let rooms = RoomManager::new(startup, admin).map_err(|_| "ROOM_INBOX_SIZE")?;
         let session = SessionLimits {
@@ -112,9 +110,10 @@ impl Relay {
             registered: std::sync::atomic::AtomicBool::new(false),
             suppress_auto_register: AtomicBool::new(false),
             matchmaking: RwLock::new(matchmaking),
-            websocket_slots,
-            tcp_slots,
-            kcp_slots,
+            running: RwLock::new(running),
+            switches,
+            paused: AtomicBool::new(false),
+            listeners: tokio::sync::Mutex::default(),
             session,
             auth_timeout_sec: AtomicU64::new(admin.auth_timeout_sec),
             admin_generation: Mutex::new(admin_generation),
@@ -130,7 +129,7 @@ impl Relay {
     pub fn routers(&self) -> (Router, Router) {
         let state = Arc::clone(&self.0);
         let control = control::router(Arc::clone(&state));
-        let mut public = Router::new()
+        let public = Router::new()
             .route("/healthz", get(health))
             .route("/api/protocols", get(protocols))
             .route(
@@ -141,9 +140,6 @@ impl Relay {
             .method_not_allowed_fallback(|| async {
                 error(StatusCode::METHOD_NOT_ALLOWED, ErrorCode::InvalidRequest)
             });
-        if state.startup.websocket.is_some() {
-            public = public.route(WS_PATH, get(websocket));
-        }
         (public.with_state(state), control)
     }
 }
@@ -154,36 +150,38 @@ async fn health() -> Json<ApiResult<Health>> {
 
 async fn protocols(State(state): State<Arc<PublicState>>) -> Json<ApiResult<Discovery>> {
     let startup = &state.startup;
+    let running = state.running();
     Json(ApiResult::success(Some(Discovery {
         direct_rooms_enabled: state.admin().direct_rooms_enabled,
         matchmaking_enabled: state.store.matchmaking_status()
             == crate::config::MatchmakingStatus::Verified,
         max_packet_size_bytes: startup.max_packet_size_bytes,
-        protocols: startup
-            .websocket
-            .as_ref()
-            .map(|websocket| Protocol {
-                name: "ws",
-                path: Some(WS_PATH),
-                port: startup.client_port,
-                secure: websocket.public_secure,
-                subprotocol: SUBPROTOCOL,
-            })
+        protocols: Kind::ALL
             .into_iter()
-            .chain(startup.tcp.map(|tcp| Protocol {
-                name: "tcp",
-                path: None,
-                port: tcp.listen_addr.port(),
-                secure: false,
-                subprotocol: SUBPROTOCOL,
-            }))
-            .chain(startup.kcp.map(|kcp| Protocol {
-                name: "kcp",
-                path: None,
-                port: kcp.listen_addr.port(),
-                secure: false,
-                subprotocol: SUBPROTOCOL,
-            }))
+            .filter(|&kind| state.accepting(kind) && state.listening(kind))
+            .map(|kind| match kind {
+                Kind::WebSocket => Protocol {
+                    name: "ws",
+                    path: Some(WS_PATH),
+                    port: state.client_port(),
+                    secure: running.websocket.public_secure,
+                    subprotocol: SUBPROTOCOL,
+                },
+                Kind::Tcp => Protocol {
+                    name: "tcp",
+                    path: None,
+                    port: running.tcp.listen_addr.port(),
+                    secure: false,
+                    subprotocol: SUBPROTOCOL,
+                },
+                Kind::Kcp => Protocol {
+                    name: "kcp",
+                    path: None,
+                    port: running.kcp.listen_addr.port(),
+                    secure: false,
+                    subprotocol: SUBPROTOCOL,
+                },
+            })
             .collect(),
     })))
 }
@@ -218,6 +216,13 @@ impl PublicState {
             self.startup.matchmaking_ca_cert.clone(),
             self.startup.register_retry_max,
         )
+    }
+
+    /// The WebSocket port clients dial: `CLIENT_PORT`, else the listen port.
+    fn client_port(&self) -> u16 {
+        self.startup
+            .client_port
+            .unwrap_or_else(|| self.running().websocket.listen_addr.port())
     }
 
     fn auth_timeout(&self) -> Duration {

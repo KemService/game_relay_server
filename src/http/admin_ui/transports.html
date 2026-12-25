@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transports · Relay Admin</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body class="app-layout">
+  <aside class="sidebar">
+    <div class="sidebar-brand">
+      <div class="brand-mark">
+        <p class="brand-kicker">Control plane</p>
+        <strong>Relay Admin</strong>
+      </div>
+      <button type="button" class="ghost nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="nav">Menu</button>
+    </div>
+    <nav id="nav" class="sidebar-nav"></nav>
+    <div class="sidebar-user" id="session-chip"></div>
+  </aside>
+  <div class="app-main">
+    <header class="page-header">
+      <h1>Transports</h1>
+    </header>
+    <main>
+      <p class="error" id="error"></p>
+      <div class="row page-actions" id="transport-actions"></div>
+      <section class="card banner hidden" id="paused-banner">New connections are paused. Connected players keep playing. A Reset or restart accepts connections again.</section>
+      <section class="card banner hidden" id="pending-banner">Saved settings are waiting for a Reset. Press Reset on <a href="/admin">Home</a> once every room has closed; pausing new connections helps them empty. With Docker, publish a new port before using it.</section>
+      <div id="transports"></div>
+    </main>
+  </div>
+  <div class="modal hidden" id="transport-modal">
+    <section class="card">
+      <h2 id="transport-title">Edit transport</h2>
+      <p class="muted">Changes apply after Reset or a restart.</p>
+      <form id="transport-form"></form>
+      <p class="error" id="transport-error"></p>
+      <div class="row modal-actions">
+        <button type="submit" form="transport-form">Save</button>
+        <button type="button" class="secondary" id="cancel-transport">Cancel</button>
+      </div>
+    </section>
+  </div>
+  <div class="modal hidden" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <section class="card">
+      <h2 id="confirm-title">Confirm</h2>
+      <p id="confirm-body"></p>
+      <div class="row modal-actions">
+        <button type="button" id="confirm-ok">Confirm</button>
+        <button type="button" class="secondary" id="confirm-cancel">Cancel</button>
+      </div>
+    </section>
+  </div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

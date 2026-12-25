@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use game_relay_server::config::{AdminConfig, ConfigStore, MatchmakingSettings, StoreError};
+use game_relay_server::config::{
+    AdminConfig, ConfigStore, MatchmakingSettings, StoreError, TransportSettings,
+};
 use tempfile::tempdir;
 
 #[tokio::test]
@@ -454,4 +456,80 @@ async fn control_url_comes_from_the_latest_seed() {
         Some("https://relay-control-next.example")
     );
     assert_eq!(settings.region.as_deref(), Some("ap-southeast"));
+}
+
+#[tokio::test]
+async fn transport_settings_start_empty_and_survive_a_reopen() {
+    let directory = tempdir().expect("create test state directory");
+    let open = || {
+        ConfigStore::open(
+            directory.path(),
+            AdminConfig::default(),
+            MatchmakingSettings::default(),
+        )
+    };
+    let store = open().await.expect("open store");
+    assert_eq!(store.transports(), None);
+    let settings = TransportSettings {
+        enable_kcp: true,
+        kcp_window: 256,
+        ..TransportSettings::default()
+    };
+    store
+        .save_transports(settings.clone())
+        .await
+        .expect("save transports");
+    drop(store);
+
+    let reopened = open().await.expect("reopen store");
+    assert_eq!(reopened.transports(), Some(settings));
+}
+
+#[test]
+fn transport_settings_name_the_value_that_is_refused() {
+    let validate = |settings: TransportSettings| settings.validate(65536, 7778, 9000);
+    let defaults = TransportSettings::default;
+    assert_eq!(validate(defaults()), Ok(()));
+    let cases = [
+        (
+            TransportSettings {
+                enable_web_socket: false,
+                ..defaults()
+            },
+            "ENABLE_WEB_SOCKET",
+        ),
+        (
+            TransportSettings {
+                ws_port: 9000,
+                ..defaults()
+            },
+            "WS_PORT",
+        ),
+        (
+            TransportSettings {
+                enable_tcp: true,
+                tcp_port: 7780,
+                ..defaults()
+            },
+            "TCP_PORT",
+        ),
+        (
+            TransportSettings {
+                ws_allowed_origins: "not an origin".into(),
+                ..defaults()
+            },
+            "WS_ALLOWED_ORIGINS",
+        ),
+        (
+            TransportSettings {
+                enable_kcp: true,
+                kcp_mtu: 500,
+                ..defaults()
+            },
+            "MAX_PACKET_SIZE_BYTES",
+        ),
+    ];
+    for (settings, name) in cases {
+        assert_eq!(validate(settings), Err(name));
+    }
 }

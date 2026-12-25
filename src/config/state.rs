@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, oneshot};
 
-use super::{AdminConfig, MatchmakingSettings};
+use super::{AdminConfig, MatchmakingSettings, TransportSettings};
 
 mod accounts;
 
@@ -98,6 +98,7 @@ struct Cache {
     admission_paused: bool,
     enrollment: Enrollment,
     matchmaking: MatchmakingSettings,
+    transports: Option<TransportSettings>,
 }
 
 struct ReadPool {
@@ -246,6 +247,32 @@ impl ConfigStore {
             .await?;
         self.cache_mut().matchmaking = settings.clone();
         Ok(settings)
+    }
+
+    /// `None` until the first boot has seeded them.
+    pub fn transports(&self) -> Option<TransportSettings> {
+        self.cache().transports.clone()
+    }
+
+    pub async fn save_transports(&self, settings: TransportSettings) -> Result<(), StoreError> {
+        let encoded = serde_json::to_string(&settings).map_err(|_| StoreError::WriteFailed)?;
+        let inner = Arc::clone(&self.inner);
+        self.write(move |connection| {
+            connection
+                .execute(
+                    "INSERT INTO transport_settings (id, value) VALUES (1, ?1)
+                     ON CONFLICT(id) DO UPDATE SET value = excluded.value",
+                    params![encoded],
+                )
+                .map_err(|_| StoreError::WriteFailed)?;
+            inner
+                .cache
+                .write()
+                .unwrap_or_else(|error| error.into_inner())
+                .transports = Some(settings);
+            Ok(())
+        })
+        .await
     }
 
     pub(crate) async fn clear_enrollment(&self) -> Result<(), StoreError> {
@@ -526,6 +553,7 @@ fn open_sync(
                     admission_paused: false,
                     enrollment: Enrollment::default(),
                     matchmaking: MatchmakingSettings::default(),
+                    transports: None,
                 }),
                 _writer: Mutex::new(Some(handle)),
             }),
@@ -616,6 +644,10 @@ fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
                 servers_offline_url TEXT,
                 servers_deregister_url TEXT,
                 registration_key TEXT
+             );
+             CREATE TABLE IF NOT EXISTS transport_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                value TEXT NOT NULL
              );",
         )
         .map_err(|_| StoreError::WriteFailed)?;
@@ -711,6 +743,16 @@ fn load_cache(connection: &Connection) -> Result<Cache, StoreError> {
         return Err(StoreError::InvalidEnrollment);
     }
     let matchmaking = load_matchmaking_settings(connection)?;
+    let transports = connection
+        .query_row(
+            "SELECT value FROM transport_settings WHERE id = 1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|_| StoreError::ReadFailed)?
+        .map(|value| serde_json::from_str(&value).map_err(|_| StoreError::ReadFailed))
+        .transpose()?;
     Ok(Cache {
         admin,
         overrides,
@@ -718,6 +760,7 @@ fn load_cache(connection: &Connection) -> Result<Cache, StoreError> {
         admission_paused,
         enrollment,
         matchmaking,
+        transports,
     })
 }
 

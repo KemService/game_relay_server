@@ -4,7 +4,6 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
-use tokio::sync::Semaphore;
 use url::{Host, Url};
 
 use crate::logging::Level;
@@ -16,15 +15,12 @@ pub struct StartupConfig {
     pub data_dir: PathBuf,
     pub shutdown_grace: Duration,
     pub public_listen_addr: SocketAddr,
-    /// `None` when `ENABLE_WEB_SOCKET` is false.
-    pub websocket: Option<WebSocketSettings>,
-    /// `None` unless `ENABLE_TCP` is set.
-    pub tcp: Option<TcpSettings>,
-    /// `None` unless `ENABLE_KCP` is set.
-    pub kcp: Option<KcpSettings>,
+    /// Address every game listener binds.
+    pub bind_ip: IpAddr,
     pub control_listen_addr: SocketAddr,
     pub client_host: Option<String>,
-    pub client_port: u16,
+    /// `CLIENT_PORT`; `None` means the WebSocket port.
+    pub client_port: Option<u16>,
     pub matchmaking_ca_cert: Option<PathBuf>,
     pub register_retry_max: u32,
     pub master_join_timeout: Duration,
@@ -37,62 +33,6 @@ pub struct StartupConfig {
     pub max_protocol_violations: u32,
     pub peer_outbound_queue_size: usize,
     pub room_inbox_size: usize,
-}
-
-/// Connection budget and keepalive timers, set separately for every transport.
-#[derive(Clone, Copy)]
-pub struct ConnectionLimits {
-    pub max_connections: usize,
-    pub ping_interval: Duration,
-    pub idle_timeout: Duration,
-}
-
-pub struct WebSocketSettings {
-    pub connection: ConnectionLimits,
-    pub allowed_origins: AllowedOrigins,
-    pub public_secure: bool,
-    pub read_buffer_bytes: usize,
-}
-
-#[derive(Clone, Copy)]
-pub struct TcpSettings {
-    pub listen_addr: SocketAddr,
-    pub connection: ConnectionLimits,
-    pub nodelay: bool,
-}
-
-#[derive(Clone, Copy)]
-pub struct KcpSettings {
-    /// UDP address.
-    pub listen_addr: SocketAddr,
-    pub connection: ConnectionLimits,
-    pub mtu: usize,
-    pub window: u16,
-    pub nodelay: bool,
-    pub interval_ms: i32,
-    pub fast_resend: i32,
-    pub congestion_control: bool,
-    /// Unacknowledged segments after which the Relay stops accepting new output.
-    pub max_unsent: usize,
-    /// Received messages a session may fall behind by before it is dropped.
-    pub max_backlog: usize,
-    /// Byte allowance for that backlog; four maximum packets if that is larger.
-    pub backlog_min_bytes: usize,
-    /// How long a finished session keeps retransmitting its last messages.
-    pub linger: Duration,
-    pub datagram_queue_size: usize,
-}
-
-impl KcpSettings {
-    /// KCP accepts at most 127 fragments per message.
-    pub fn max_message_size(&self) -> usize {
-        127 * (self.mtu - ::kcp::KCP_OVERHEAD)
-    }
-}
-
-pub enum AllowedOrigins {
-    Any,
-    List(Vec<String>),
 }
 
 pub enum MasterDisconnectPolicy {
@@ -140,10 +80,10 @@ impl StartupConfig {
         reject_removed()?;
         let bind_ip = bind_ip("BIND_ADDR", IpAddr::V4(Ipv4Addr::UNSPECIFIED))?;
         let http_port = nonzero("HTTP_PORT", 7778)?;
-        // Only differs from the listen port behind a proxy or port mapping.
+        // Only differs from the WebSocket port behind a proxy or port mapping.
         let client_port = match optional("CLIENT_PORT")? {
-            Some(_) => nonzero("CLIENT_PORT", http_port)?,
-            None => http_port,
+            Some(_) => Some(nonzero("CLIENT_PORT", http_port)?),
+            None => None,
         };
         let client_host = optional("CLIENT_HOST")?;
         if client_host.as_deref().is_some_and(|host| {
@@ -170,33 +110,12 @@ impl StartupConfig {
             _ => return Err(ConfigError::Invalid("MASTER_DISCONNECT_POLICY")),
         };
 
-        let websocket = if parsed("ENABLE_WEB_SOCKET", true)? {
-            Some(WebSocketSettings::from_env()?)
-        } else {
-            None
-        };
-        let tcp = if parsed("ENABLE_TCP", false)? {
-            Some(TcpSettings::from_env(bind_ip)?)
-        } else {
-            None
-        };
-        let kcp = if parsed("ENABLE_KCP", false)? {
-            Some(KcpSettings::from_env(bind_ip)?)
-        } else {
-            None
-        };
-        if websocket.is_none() && tcp.is_none() && kcp.is_none() {
-            return Err(ConfigError::Invalid("ENABLE_WEB_SOCKET"));
-        }
-
         Ok(Self {
             log_level,
             data_dir,
             shutdown_grace: timeout("SHUTDOWN_GRACE_SEC", 10)?,
             public_listen_addr: SocketAddr::new(bind_ip, http_port),
-            websocket,
-            tcp,
-            kcp,
+            bind_ip,
             control_listen_addr: SocketAddr::new(
                 self::bind_ip("CONTROL_BIND_ADDR", bind_ip)?,
                 nonzero("CONTROL_PORT", 9000)?,
@@ -215,65 +134,6 @@ impl StartupConfig {
             max_protocol_violations: nonzero("MAX_PROTOCOL_VIOLATIONS", 5)?,
             peer_outbound_queue_size: nonzero("PEER_OUTBOUND_QUEUE_SIZE", 256)?,
             room_inbox_size: nonzero("ROOM_INBOX_SIZE", 1024)?,
-        })
-    }
-}
-
-impl WebSocketSettings {
-    fn from_env() -> Result<Self, ConfigError> {
-        Ok(Self {
-            connection: connection_limits(
-                "WS_MAX_CONNECTIONS",
-                5000,
-                "WS_PING_INTERVAL_SEC",
-                "WS_IDLE_TIMEOUT_SEC",
-            )?,
-            allowed_origins: allowed_origins()?,
-            public_secure: parsed("PUBLIC_WS_SECURE", false)?,
-            // Allocated per connection, so an absurd value would abort the process.
-            read_buffer_bytes: ranged("WS_READ_BUFFER_BYTES", 4096, 1, 16 * 1024 * 1024)?,
-        })
-    }
-}
-
-impl TcpSettings {
-    fn from_env(bind_ip: IpAddr) -> Result<Self, ConfigError> {
-        Ok(Self {
-            listen_addr: SocketAddr::new(bind_ip, nonzero("TCP_PORT", 7777)?),
-            connection: connection_limits(
-                "TCP_MAX_CONNECTIONS",
-                5000,
-                "TCP_PING_INTERVAL_SEC",
-                "TCP_IDLE_TIMEOUT_SEC",
-            )?,
-            nodelay: parsed("TCP_NODELAY", true)?,
-        })
-    }
-}
-
-impl KcpSettings {
-    fn from_env(bind_ip: IpAddr) -> Result<Self, ConfigError> {
-        Ok(Self {
-            listen_addr: SocketAddr::new(bind_ip, nonzero("KCP_PORT", 7779)?),
-            // Lower than the others by default: UDP sources can be forged.
-            connection: connection_limits(
-                "KCP_MAX_CONNECTIONS",
-                2500,
-                "KCP_PING_INTERVAL_SEC",
-                "KCP_IDLE_TIMEOUT_SEC",
-            )?,
-            // The bounds of MTU, window and interval are those of the KCP library and UDP.
-            mtu: ranged("KCP_MTU", 1400, 50, 65507)?,
-            window: ranged("KCP_WINDOW", 128, 128, u16::MAX)?,
-            nodelay: parsed("KCP_NODELAY", true)?,
-            interval_ms: ranged("KCP_INTERVAL_MS", 10, 10, 5000)?,
-            fast_resend: ranged("KCP_FAST_RESEND", 2, 0, i32::MAX)?,
-            congestion_control: parsed("KCP_CONGESTION_CONTROL", false)?,
-            max_unsent: nonzero("KCP_MAX_UNSENT", 256)?,
-            max_backlog: nonzero("KCP_MAX_BACKLOG", 512)?,
-            backlog_min_bytes: nonzero("KCP_BACKLOG_MIN_BYTES", 256 * 1024)?,
-            linger: Duration::from_millis(u64::from(parsed::<u32>("KCP_LINGER_MS", 1000)?)),
-            datagram_queue_size: ranged("KCP_DATAGRAM_QUEUE_SIZE", 256, 1, Semaphore::MAX_PERMITS)?,
         })
     }
 }
@@ -480,7 +340,7 @@ pub fn connection_fields_changed(
         || current.registration_key != next.registration_key
 }
 
-fn value(name: &'static str) -> Result<Option<String>, ConfigError> {
+pub(super) fn value(name: &'static str) -> Result<Option<String>, ConfigError> {
     match env::var(name) {
         Ok(value) => Ok(Some(value)),
         Err(env::VarError::NotPresent) => Ok(None),
@@ -552,7 +412,7 @@ pub(super) fn parsed<T: FromStr>(name: &'static str, default: T) -> Result<T, Co
     }
 }
 
-fn nonzero<T: FromStr + Default + PartialEq>(
+pub(super) fn nonzero<T: FromStr + Default + PartialEq>(
     name: &'static str,
     default: T,
 ) -> Result<T, ConfigError> {
@@ -563,7 +423,7 @@ fn nonzero<T: FromStr + Default + PartialEq>(
     Ok(number)
 }
 
-fn ranged<T: FromStr + PartialOrd>(
+pub(super) fn ranged<T: FromStr + PartialOrd>(
     name: &'static str,
     default: T,
     min: T,
@@ -607,19 +467,6 @@ fn reject_removed() -> Result<(), ConfigError> {
     }
 }
 
-fn connection_limits(
-    max_name: &'static str,
-    max_default: usize,
-    ping_name: &'static str,
-    idle_name: &'static str,
-) -> Result<ConnectionLimits, ConfigError> {
-    Ok(ConnectionLimits {
-        max_connections: ranged(max_name, max_default, 1, Semaphore::MAX_PERMITS)?,
-        ping_interval: timeout(ping_name, 15)?,
-        idle_timeout: timeout(idle_name, 45)?,
-    })
-}
-
 fn timeout(name: &'static str, default_secs: u64) -> Result<Duration, ConfigError> {
     let seconds = nonzero(name, default_secs)?;
     if !deadline_fits(seconds) {
@@ -632,25 +479,6 @@ pub(super) fn deadline_fits(seconds: u64) -> bool {
     Instant::now()
         .checked_add(Duration::from_secs(seconds))
         .is_some()
-}
-
-fn allowed_origins() -> Result<AllowedOrigins, ConfigError> {
-    const NAME: &str = "WS_ALLOWED_ORIGINS";
-    let origins = value(NAME)?.unwrap_or_else(|| "*".into());
-    if origins.trim() == "*" {
-        return Ok(AllowedOrigins::Any);
-    }
-    origins
-        .split(',')
-        .map(|origin| {
-            let url = http_url(NAME, origin.trim())?;
-            if url.path() != "/" {
-                return Err(ConfigError::Invalid(NAME));
-            }
-            Ok(url.origin().ascii_serialization())
-        })
-        .collect::<Result<_, _>>()
-        .map(AllowedOrigins::List)
 }
 
 fn https_url(name: &'static str, value: &str) -> Result<Url, ConfigError> {
@@ -669,7 +497,7 @@ fn https_endpoint_value(name: &'static str, value: &str, suffix: &str) -> Result
     Ok(url)
 }
 
-fn http_url(name: &'static str, value: &str) -> Result<Url, ConfigError> {
+pub(super) fn http_url(name: &'static str, value: &str) -> Result<Url, ConfigError> {
     let url = Url::parse(value).map_err(|_| ConfigError::Invalid(name))?;
     let authority = value
         .split_once("://")

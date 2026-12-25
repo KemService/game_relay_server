@@ -12,23 +12,25 @@ use crate::{
     transport::{WebSocketTransport, run_peer},
 };
 
-use super::{PublicState, error};
+use super::{PublicState, error, listeners::Kind};
 
 pub(super) async fn websocket(
     State(state): State<Arc<PublicState>>,
     headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
-    // The route is only registered while WebSocket is enabled.
-    let Some(settings) = &state.startup.websocket else {
+    // A kept-alive connection can still ask after WebSocket has been switched off.
+    if !state.enabled(Kind::WebSocket) {
         return error(StatusCode::NOT_FOUND, ErrorCode::InvalidRequest);
-    };
+    }
+    let running = state.running();
+    let settings = &running.websocket;
     let generation = {
         let lifecycle = state
             .lifecycle
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if lifecycle.shutting_down || !state.rooms.is_running() {
+        if lifecycle.shutting_down || !state.rooms.is_running() || state.paused() {
             return error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 ErrorCode::ServiceUnavailable,
@@ -46,7 +48,7 @@ pub(super) async fn websocket(
     if !origin_allowed(&headers, &settings.allowed_origins) {
         return error(StatusCode::FORBIDDEN, ErrorCode::InvalidRequest);
     }
-    let Ok(permit) = Arc::clone(&state.websocket_slots).try_acquire_owned() else {
+    let Ok(permit) = Arc::clone(running.slots(Kind::WebSocket)).try_acquire_owned() else {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::ServiceUnavailable,

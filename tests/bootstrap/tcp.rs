@@ -25,22 +25,22 @@ fn start(data: &Path) -> (RunningRelay, SocketAddr) {
     )
 }
 
-async fn connect(address: SocketAddr) -> TcpStream {
+pub(super) async fn connect(address: SocketAddr) -> TcpStream {
     TcpStream::connect(address).await.expect("connect TCP")
 }
 
-async fn write(stream: &mut TcpStream, payload: &[u8]) {
+pub(super) async fn write(stream: &mut TcpStream, payload: &[u8]) {
     let length = u32::try_from(payload.len()).expect("test payload length");
     let message = [&length.to_be_bytes()[..], payload].concat();
     stream.write_all(&message).await.expect("write TCP message");
 }
 
-async fn send(stream: &mut TcpStream, message: Message) {
+pub(super) async fn send(stream: &mut TcpStream, message: Message) {
     write(stream, &message.into_data()).await;
 }
 
 /// The next message, or `None` once the server has closed the socket.
-async fn read(stream: &mut TcpStream) -> Option<Vec<u8>> {
+pub(super) async fn read(stream: &mut TcpStream) -> Option<Vec<u8>> {
     timeout(Duration::from_secs(3), async {
         let mut header = [0; 4];
         stream.read_exact(&mut header).await.ok()?;
@@ -53,7 +53,7 @@ async fn read(stream: &mut TcpStream) -> Option<Vec<u8>> {
 }
 
 /// The next message that is not a server keepalive.
-async fn read_packet(stream: &mut TcpStream) -> Vec<u8> {
+pub(super) async fn read_packet(stream: &mut TcpStream) -> Vec<u8> {
     loop {
         let message = read(stream).await.expect("open TCP connection");
         if !message.is_empty() {
@@ -62,7 +62,7 @@ async fn read_packet(stream: &mut TcpStream) -> Vec<u8> {
     }
 }
 
-async fn read_json(stream: &mut TcpStream, opcode: u8) -> Value {
+pub(super) async fn read_json(stream: &mut TcpStream, opcode: u8) -> Value {
     let packet = read_packet(stream).await;
     assert_eq!(packet[0], opcode);
     serde_json::from_slice(&packet[3..]).expect("packet JSON")
@@ -81,6 +81,8 @@ fn discovery_lists_tcp_only_when_enabled() {
     assert_eq!(protocols.as_array().map(Vec::len), Some(1));
     drop(server);
 
+    // The environment only seeds a new database.
+    let data = tempdir().expect("create test state directory");
     let (server, address) = start(data.path());
     assert_eq!(
         server.get("/api/protocols")["data"]["protocols"][1],
@@ -221,6 +223,7 @@ async fn disabled_websocket_is_neither_served_nor_advertised() {
         .await
         .expect("request /ws");
     assert_eq!(upgrade.status(), reqwest::StatusCode::NOT_FOUND);
+    assert!(TcpStream::connect(server.ws).await.is_err());
     let discovery: Value = client
         .get(format!("http://{}/api/protocols", server.address))
         .send()

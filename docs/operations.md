@@ -6,10 +6,13 @@ The process reads configuration from the environment, stores durable state in SQ
 
 | Listener | Default bind | Purpose |
 | --- | --- | --- |
-| Public | `HTTP_PORT=7778` | Game HTTP and WebSocket (`/healthz`, `/api/protocols`, `/api/rooms/direct`, and `/ws` unless `ENABLE_WEB_SOCKET=false`) |
-| TCP (optional) | `TCP_PORT=7777` | Raw TCP game clients; only when `ENABLE_TCP=true` |
-| KCP (optional) | `KCP_PORT=7779` (UDP) | KCP game clients; only when `ENABLE_KCP=true` |
+| Public | `HTTP_PORT=7778` | Game HTTP (`/healthz`, `/api/protocols`, `/api/rooms/direct`) |
+| WebSocket | `WS_PORT=7780` | `/ws` game clients; on by default |
+| TCP (optional) | `TCP_PORT=7777` | Raw TCP game clients |
+| KCP (optional) | `KCP_PORT=7779` (UDP) | KCP game clients |
 | Control | `CONTROL_PORT=9000` | Admin UI, Admin API, and Matchmaking callbacks |
+
+The environment only seeds the transport settings; change them on [Admin > Transports](admin.md#transports). A game port that cannot be bound at startup is logged and left closed so it can be corrected there.
 
 TCP and KCP are off by default and are not encrypted. Their ports are advertised from the listen addresses, so keep the same port numbers through Docker or NAT mapping, and open UDP for KCP.
 
@@ -20,6 +23,7 @@ TCP and KCP are off by default and are not encrypted. Their ports are advertised
 The database holds:
 
 - Admin runtime configuration
+- Transport settings
 - Matchmaking enrollment (`verification_code`, `server_secret`, status)
 - Drain/admission flag
 - Admin accounts and sessions
@@ -177,7 +181,7 @@ Lifecycle commands return `409` / `SERVER_BUSY` if a registration task is still 
 | `Could not bind HTTP_PORT` or `CONTROL_PORT` | Port already in use, or the address is not local. |
 | Admin page does not load | Control listener, `CONTROL_PORT` mapping, and firewall. |
 | Direct create returns `DIRECT_ROOMS_DISABLED` | Admin flag `DIRECT_ROOMS_ENABLED`. |
-| Clients cannot open `/ws` | Public port, `CLIENT_PORT`, `WS_ALLOWED_ORIGINS`, and `relay.v1`. |
+| Clients cannot open `/ws` | The transport is on and not paused, `WS_PORT`, `CLIENT_PORT`, `WS_ALLOWED_ORIGINS`, and `relay.v1`. |
 | Discovery shows `matchmaking_enabled: false` | Status is not `verified`. Check URLs, key, `CLIENT_HOST`, `CONTROL_URL`, and verify callback reachability. |
 | Register logs a conflict | Matchmaking already has this instance. Resolve the Admin record; do not rotate secrets by hand in SQLite. |
 | Restart lost Admin settings | `DATA_DIR` or the Docker volume was not kept. |

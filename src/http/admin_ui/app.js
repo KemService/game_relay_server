@@ -75,7 +75,7 @@ const LIFECYCLE_CONFIRM = {
   },
   "/internal/lifecycle/reset": {
     title: "Reset lifecycle",
-    body: "Reset instance lifecycle?",
+    body: "Reset clears match replay records and applies the saved transport settings. It only succeeds when no room is open. Continue?",
     confirmLabel: "Reset",
     danger: true,
   },
@@ -147,6 +147,7 @@ function closeOpenModals() {
   }
   $("config-modal")?.classList.add("hidden");
   $("matchmaking-modal")?.classList.add("hidden");
+  $("transport-modal")?.classList.add("hidden");
 }
 
 async function api(path, options = {}) {
@@ -194,6 +195,7 @@ function renderNav(session) {
   if (session.status === "active" || session.is_root) {
     links.push(navLink("/admin", "Home"));
     links.push(navLink("/admin/configuration", "Configuration"));
+    links.push(navLink("/admin/transports", "Transports"));
     links.push(navLink("/admin/matchmaking", "Matchmaking"));
   }
   if (session.is_root) {
@@ -589,6 +591,200 @@ function openConfigModal(config, session) {
   };
 }
 
+const TRANSPORTS = [
+  {
+    id: "websocket",
+    name: "WebSocket",
+    enable: "ENABLE_WEB_SOCKET",
+    offWarning: "Browser games will no longer be able to connect. The HTTP API and Admin keep working.",
+    fields: [
+      ["WS_PORT", "Port", "number"],
+      ["WS_MAX_CONNECTIONS", "Max connections", "number"],
+      ["WS_PING_INTERVAL_SEC", "Ping interval (sec)", "number"],
+      ["WS_IDLE_TIMEOUT_SEC", "Idle timeout (sec)", "number"],
+      ["WS_ALLOWED_ORIGINS", "Allowed origins", "text"],
+      ["PUBLIC_WS_SECURE", "Clients use wss://", "checkbox"],
+      ["WS_READ_BUFFER_BYTES", "Read buffer (bytes)", "number"],
+    ],
+  },
+  {
+    id: "tcp",
+    name: "TCP",
+    enable: "ENABLE_TCP",
+    fields: [
+      ["TCP_PORT", "Port", "number"],
+      ["TCP_MAX_CONNECTIONS", "Max connections", "number"],
+      ["TCP_PING_INTERVAL_SEC", "Ping interval (sec)", "number"],
+      ["TCP_IDLE_TIMEOUT_SEC", "Idle timeout (sec)", "number"],
+      ["TCP_NODELAY", "No delay", "checkbox"],
+    ],
+  },
+  {
+    id: "kcp",
+    name: "KCP",
+    enable: "ENABLE_KCP",
+    fields: [
+      ["KCP_PORT", "Port (UDP)", "number"],
+      ["KCP_MAX_CONNECTIONS", "Max connections", "number"],
+      ["KCP_PING_INTERVAL_SEC", "Ping interval (sec)", "number"],
+      ["KCP_IDLE_TIMEOUT_SEC", "Idle timeout (sec)", "number"],
+      ["KCP_MTU", "MTU", "number"],
+      ["KCP_WINDOW", "Window (segments)", "number"],
+      ["KCP_NODELAY", "No delay", "checkbox"],
+      ["KCP_INTERVAL_MS", "Interval (ms)", "number"],
+      ["KCP_FAST_RESEND", "Fast resend", "number"],
+      ["KCP_CONGESTION_CONTROL", "Congestion control", "checkbox"],
+      ["KCP_MAX_UNSENT", "Max unsent segments", "number"],
+      ["KCP_MAX_BACKLOG", "Max backlog messages", "number"],
+      ["KCP_BACKLOG_MIN_BYTES", "Backlog minimum (bytes)", "number"],
+      ["KCP_LINGER_MS", "Linger (ms)", "number"],
+      ["KCP_DATAGRAM_QUEUE_SIZE", "Datagram queue size", "number"],
+    ],
+  },
+];
+
+const TRANSPORT_STATE = {
+  listening: ["Listening", "badge-ok"],
+  disabled: ["Disabled", ""],
+  error: ["Port unavailable", "badge-danger"],
+};
+
+async function loadTransports(session) {
+  showError("error", "");
+  const { response, data } = await api("/admin/api/transports");
+  if (!response.ok) {
+    const message = errorMessage(data, "Could not load transports.");
+    showError("error", message);
+    showToast(message, { variant: "error" });
+    return;
+  }
+  renderTransports(data, session);
+}
+
+// Sends a change and redraws the page from the reply.
+async function changeTransports(session, path, options, success) {
+  showError("error", "");
+  const { response, data } = await api(path, options);
+  if (!response.ok) {
+    const message = errorMessage(data, "Could not change the transports.");
+    showError("error", message);
+    showToast(message, { variant: "error" });
+    return;
+  }
+  renderTransports(data, session);
+  showToast(success, { variant: "success" });
+}
+
+function actionButton(label, variant, onClick) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  if (variant) button.className = variant;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function renderTransports(data, session) {
+  $("paused-banner").classList.toggle("hidden", !data.paused);
+  $("pending-banner").classList.toggle("hidden", !data.reset_required);
+
+  const actions = $("transport-actions");
+  actions.innerHTML = "";
+  actions.appendChild(actionButton("Refresh", "secondary", () => loadTransports(session)));
+  if (canEdit(session)) {
+    actions.appendChild(data.paused
+      ? actionButton("Accept new connections", "", () => changeTransports(
+        session, "/admin/api/transports/resume", { method: "POST", body: "{}" }, "Accepting new connections."))
+      : actionButton("Pause new connections", "danger", async () => {
+        const confirmed = await confirmAction({
+          title: "Pause new connections",
+          body: "No transport will accept new connections, including players trying to reconnect. Connected players keep playing.",
+          confirmLabel: "Pause",
+          danger: true,
+        });
+        if (!confirmed) return;
+        await changeTransports(session, "/admin/api/transports/pause", { method: "POST", body: "{}" }, "New connections paused.");
+      }));
+  }
+
+  const list = $("transports");
+  list.innerHTML = "";
+  for (const transport of TRANSPORTS) {
+    const status = data[transport.id];
+    const [label, kind] = TRANSPORT_STATE[status.state] || [status.state, ""];
+    const card = document.createElement("section");
+    card.className = "card";
+    card.innerHTML = `
+      <div class="card-head">
+        <h2>${escapeHtml(transport.name)}</h2>
+        <div class="status-chip">
+          <span class="muted">Connections</span>
+          <strong>${escapeHtml(status.connections)} / ${escapeHtml(status.max_connections)}</strong>
+          <span class="badge ${kind}">${escapeHtml(label)}</span>
+        </div>
+      </div>
+      <div id="transport-${transport.id}"></div>
+      <div class="toolbar"></div>`;
+    list.appendChild(card);
+    renderKv(`transport-${transport.id}`, transport.fields.map(([key, name]) => {
+      const running = data.running[key];
+      const saved = data.saved[key];
+      if (running === saved) return [name, running, key];
+      const value = `${escapeHtml(formatValue(running))} &rarr; ${escapeHtml(formatValue(saved))} <span class="badge badge-warn">Pending reset</span>`;
+      return [name, value, key, true];
+    }));
+    if (!canEdit(session)) continue;
+    const toolbar = card.querySelector(".toolbar");
+    const enabled = data.saved[transport.enable];
+    const patch = (body, success) => changeTransports(
+      session, "/admin/api/transports", { method: "PATCH", body: JSON.stringify(body) }, success);
+    toolbar.appendChild(enabled
+      ? actionButton("Turn off", "danger", async () => {
+        const confirmed = await confirmAction({
+          title: `Turn off ${transport.name}`,
+          body: `New ${transport.name} connections will be refused. Connected players keep playing. ${transport.offWarning || ""}`.trim(),
+          confirmLabel: "Turn off",
+          danger: true,
+        });
+        if (!confirmed) return;
+        await patch({ [transport.enable]: false }, `${transport.name} turned off.`);
+      })
+      : actionButton("Turn on", "", () => patch({ [transport.enable]: true }, `${transport.name} turned on.`)));
+    toolbar.appendChild(actionButton("Edit settings", "secondary", () => openTransportModal(transport, data, session)));
+  }
+}
+
+function openTransportModal(transport, data, session) {
+  const form = $("transport-form");
+  $("transport-title").textContent = `Edit ${transport.name}`;
+  form.innerHTML = transport.fields.map(([key, name, type]) => {
+    const value = data.saved[key];
+    if (type === "checkbox") {
+      return `<label class="check-row"><input type="checkbox" name="${key}" ${value ? "checked" : ""}> ${escapeHtml(name)} <span class="env-key">${key}</span></label>`;
+    }
+    return `<label for="${key}">${escapeHtml(name)} <span class="env-key">${key}</span></label><input id="${key}" name="${key}" type="${type}" value="${escapeHtml(value)}" required>`;
+  }).join("");
+  $("transport-modal").classList.remove("hidden");
+  $("transport-error").textContent = "";
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const body = {};
+    for (const [key, , type] of transport.fields) {
+      const field = form.elements[key];
+      if (type === "checkbox") body[key] = field.checked;
+      else body[key] = type === "number" ? Number(field.value) : field.value;
+    }
+    const result = await api("/admin/api/transports", { method: "PATCH", body: JSON.stringify(body) });
+    if (!result.response.ok) {
+      $("transport-error").textContent = errorMessage(result.data, "Settings are invalid.");
+      return;
+    }
+    $("transport-modal").classList.add("hidden");
+    renderTransports(result.data, session);
+    showToast(result.data.reset_required ? "Saved. Applies after Reset." : "Saved.", { variant: "success" });
+  };
+}
+
 async function loadAccounts() {
   const { response, data } = await api("/admin/api/accounts");
   if (!response.ok) {
@@ -717,6 +913,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("matchmaking-modal")?.addEventListener("click", (event) => {
     if (event.target.id === "matchmaking-modal") $("matchmaking-modal").classList.add("hidden");
   });
+  $("cancel-transport")?.addEventListener("click", () => $("transport-modal").classList.add("hidden"));
+  $("transport-modal")?.addEventListener("click", (event) => {
+    if (event.target.id === "transport-modal") $("transport-modal").classList.add("hidden");
+  });
   $("confirm-ok")?.addEventListener("click", () => closeConfirm(true));
   $("confirm-cancel")?.addEventListener("click", () => closeConfirm(false));
   $("confirm-modal")?.addEventListener("click", (event) => {
@@ -751,6 +951,11 @@ document.addEventListener("DOMContentLoaded", async () => {
     if (page === "/admin/configuration") {
       const session = await requireSession("active");
       if (session) await loadConfiguration(session);
+      return;
+    }
+    if (page === "/admin/transports") {
+      const session = await requireSession("active");
+      if (session) await loadTransports(session);
       return;
     }
     if (page === "/admin/matchmaking") {

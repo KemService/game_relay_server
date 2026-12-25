@@ -9,13 +9,16 @@ use axum::{
     routing::{delete, get, patch, post},
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::config::{
     AccountError, AccountStatus, AdminAccount, AdminPermission, AdminSession, MatchmakingStatus,
-    MatchmakingUpdate, SESSION_TTL_SECS, connection_fields_changed, validate_matchmaking_patch,
+    MatchmakingUpdate, SESSION_TTL_SECS, TransportSettings, connection_fields_changed,
+    validate_matchmaking_patch,
 };
 
 use super::lifecycle::RegisterMode;
+use super::listeners::{ApplyError, Kind};
 
 use super::PublicState;
 
@@ -28,6 +31,7 @@ const PENDING_NOTICE_HTML: &str = include_str!("admin_ui/pending_notice.html");
 const DASHBOARD_HTML: &str = include_str!("admin_ui/dashboard.html");
 const CONFIGURATION_HTML: &str = include_str!("admin_ui/configuration.html");
 const MATCHMAKING_HTML: &str = include_str!("admin_ui/matchmaking.html");
+const TRANSPORTS_HTML: &str = include_str!("admin_ui/transports.html");
 const ACCOUNTS_HTML: &str = include_str!("admin_ui/accounts.html");
 const PENDING_HTML: &str = include_str!("admin_ui/pending.html");
 const APP_CSS: &str = include_str!("admin_ui/app.css");
@@ -42,6 +46,7 @@ pub(super) fn router(state: Arc<PublicState>) -> Router<Arc<PublicState>> {
         .route("/admin/pending-notice", get(pending_notice_page))
         .route("/admin/configuration", get(configuration_page))
         .route("/admin/matchmaking", get(matchmaking_page))
+        .route("/admin/transports", get(transports_page))
         .route("/admin/accounts", get(accounts_page))
         .route("/admin/pending", get(pending_page))
         .route("/admin/app.css", get(css))
@@ -85,6 +90,20 @@ pub(super) fn router(state: Arc<PublicState>) -> Router<Arc<PublicState>> {
             "/admin/api/matchmaking/deregister",
             post(deregister_matchmaking).layer(DefaultBodyLimit::max(64)),
         )
+        .route(
+            "/admin/api/transports",
+            get(get_transports)
+                .patch(patch_transports)
+                .layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route(
+            "/admin/api/transports/pause",
+            post(pause_transports).layer(DefaultBodyLimit::max(64)),
+        )
+        .route(
+            "/admin/api/transports/resume",
+            post(resume_transports).layer(DefaultBodyLimit::max(64)),
+        )
         .with_state(state)
 }
 
@@ -108,6 +127,9 @@ async fn configuration_page() -> Html<&'static str> {
 }
 async fn matchmaking_page() -> Html<&'static str> {
     Html(MATCHMAKING_HTML)
+}
+async fn transports_page() -> Html<&'static str> {
+    Html(TRANSPORTS_HTML)
 }
 async fn accounts_page() -> Html<&'static str> {
     Html(ACCOUNTS_HTML)
@@ -561,6 +583,125 @@ async fn deregister_matchmaking(
             "Internal error",
         ),
     }
+}
+
+#[derive(Serialize)]
+struct TransportsResponse {
+    saved: TransportSettings,
+    /// What connections are accepted with until the next Reset.
+    running: TransportSettings,
+    reset_required: bool,
+    paused: bool,
+    websocket: TransportStatus,
+    tcp: TransportStatus,
+    kcp: TransportStatus,
+}
+
+#[derive(Serialize)]
+struct TransportStatus {
+    state: &'static str,
+    connections: usize,
+    max_connections: usize,
+}
+
+fn transports_response(state: &PublicState) -> Response {
+    let Some(saved) = state.store.transports() else {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Internal error",
+        );
+    };
+    let current = state.running();
+    // Switches apply at once, so they never wait for a Reset.
+    let running = TransportSettings {
+        enable_web_socket: saved.enable_web_socket,
+        enable_tcp: saved.enable_tcp,
+        enable_kcp: saved.enable_kcp,
+        ..current.settings.clone()
+    };
+    let status = |kind| TransportStatus {
+        state: if !state.enabled(kind) {
+            "disabled"
+        } else if state.listening(kind) {
+            "listening"
+        } else {
+            "error"
+        },
+        connections: state.connections(kind),
+        max_connections: current.max_connections(kind),
+    };
+    Json(TransportsResponse {
+        reset_required: saved != running,
+        saved,
+        running,
+        paused: state.paused(),
+        websocket: status(Kind::WebSocket),
+        tcp: status(Kind::Tcp),
+        kcp: status(Kind::Kcp),
+    })
+    .into_response()
+}
+
+async fn get_transports(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_active(&state, &headers).await {
+        return response;
+    }
+    transports_response(&state)
+}
+
+async fn patch_transports(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    Json(patch): Json<Map<String, Value>>,
+) -> Response {
+    if let Err(response) = require_edit_mut(&state, &headers).await {
+        return response;
+    }
+    // Its own task, so that a caller who hangs up cannot leave it half applied.
+    let task = {
+        let state = Arc::clone(&state);
+        tokio::spawn(async move { state.update_transports(&patch).await })
+    };
+    match task.await {
+        Ok(Ok(())) => transports_response(&state),
+        Ok(Err(ApplyError::Invalid("ENABLE_WEB_SOCKET"))) => api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_REQUEST",
+            "At least one transport must stay enabled",
+        ),
+        Ok(Err(ApplyError::Invalid(name))) => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            Json(serde_json::json!({
+                "success": false,
+                "code": "INVALID_REQUEST",
+                "message": format!("Invalid value for {name}"),
+            })),
+        )
+            .into_response(),
+        Ok(Err(ApplyError::Port(message))) => api_error(StatusCode::CONFLICT, "CONFLICT", message),
+        _ => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Internal error",
+        ),
+    }
+}
+
+async fn pause_transports(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_edit_mut(&state, &headers).await {
+        return response;
+    }
+    state.set_paused(true);
+    transports_response(&state)
+}
+
+async fn resume_transports(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_edit_mut(&state, &headers).await {
+        return response;
+    }
+    state.set_paused(false);
+    transports_response(&state)
 }
 
 async fn require_active(

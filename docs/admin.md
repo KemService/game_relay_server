@@ -49,6 +49,7 @@ State-changing Admin requests must include an `Origin` that matches the request 
 | `/admin/pending-notice` | Waiting for approval |
 | `/admin` | Health and lifecycle controls |
 | `/admin/configuration` | Room and timeout policy |
+| `/admin/transports` | WebSocket, TCP and KCP listeners |
 | `/admin/matchmaking` | Matchmaking connection and registration |
 | `/admin/accounts` | Account list (root) |
 | `/admin/pending` | Pending approvals (root) |
@@ -70,7 +71,7 @@ Users with `edit` or root can:
 | Resume | Accept Matchmaking matches again. |
 | Start | Bring a stopped instance back to running, or retry Matchmaking registration when already running. |
 | Stop | Mark the instance stopped. Fails with `SERVER_BUSY` while any room still exists. |
-| Reset | Same empty-room requirement as Stop, and clears accepted-match replay records. |
+| Reset | Same empty-room requirement as Stop, clears accepted-match replay records, and applies saved [transport settings](#transports). |
 
 Drain and resume persist across restarts. Stop and reset succeed only when the room list is empty.
 
@@ -95,7 +96,23 @@ Drain and resume persist across restarts. Stop and reset succeed only when the r
 
 `view` users can read these values. `edit` and root can save them. Existing rooms keep the limits copied at allocation time. New rooms and new WebSocket authentications use the updated values.
 
-These settings are **not** on this page and need a process restart after an environment change: listen addresses, `CLIENT_HOST`, `CLIENT_PORT`, `CONTROL_URL`, packet and queue limits, ping/idle timeouts, `RECONNECT_GRACE_SEC`, `MASTER_JOIN_TIMEOUT_SEC`, the transport settings (`ENABLE_WEB_SOCKET`, `ENABLE_TCP`, `ENABLE_KCP`, `WS_*`, `TCP_*`, `KCP_*`), `PUBLIC_WS_SECURE`, `DATA_DIR`, and `MM_CA_CERT_PATH`.
+These settings are **not** on this page and need a process restart after an environment change: listen addresses, `CLIENT_HOST`, `CLIENT_PORT`, `CONTROL_URL`, packet and queue limits, `RECONNECT_GRACE_SEC`, `MASTER_JOIN_TIMEOUT_SEC`, `DATA_DIR`, and `MM_CA_CERT_PATH`. Transport settings have their own page.
+
+## Transports
+
+`/admin/transports` shows, for WebSocket, TCP and KCP, whether the port is listening, how many connections are open against the limit, and every `WS_*`, `TCP_*`, `KCP_*` and `PUBLIC_WS_SECURE` value. The environment only seeds a new database.
+
+`edit` and root can:
+
+| Action | Takes effect |
+| --- | --- |
+| Turn a transport on or off | At once. Off refuses new connections; connected players keep playing. At least one stays on. |
+| Edit settings, including ports | After Reset or a restart. Until then the page shows the running and saved values. |
+| Pause new connections | At once, for all three, including reconnects and new direct rooms; Matchmaking accepts get `DRAINING`. A Reset or restart ends the pause. |
+
+To apply settings without cutting anyone off, pause new connections, wait for the rooms to close, then press Reset on `/admin`. Reset is refused while any room is open.
+
+A transport switched on uses the settings already running, not values still waiting for a Reset. With Docker, publish a new port before using it.
 
 ## Matchmaking
 

@@ -16,5 +16,7 @@ mod startup;
 mod support;
 #[path = "bootstrap/tcp.rs"]
 mod tcp;
+#[path = "bootstrap/transports.rs"]
+mod transports;
 #[path = "bootstrap/websocket.rs"]
 mod websocket;

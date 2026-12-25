@@ -103,6 +103,18 @@ pub(super) fn seed_enrollment(
         .expect("seed enrollment");
 }
 
+fn stored_ws_port(data_dir: &Path) -> u16 {
+    let value: String = sqlite(data_dir)
+        .query_row(
+            "SELECT value FROM transport_settings WHERE id = 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("stored transport settings");
+    let settings: Value = serde_json::from_str(&value).expect("transport JSON");
+    u16::try_from(settings["WS_PORT"].as_u64().expect("WS_PORT")).expect("port")
+}
+
 /// A further listener whose port is chosen together with the HTTP ports.
 pub(super) enum Extra {
     Tcp(&'static str),
@@ -136,6 +148,8 @@ pub(super) struct RunningRelay {
     child: Option<Child>,
     pub(super) address: SocketAddr,
     pub(super) control: SocketAddr,
+    /// The stored `WS_PORT`, which outlives a restart on the same `DATA_DIR`.
+    pub(super) ws: SocketAddr,
 }
 
 impl RunningRelay {
@@ -160,6 +174,8 @@ impl RunningRelay {
         let address = reservation.address();
         let control_reservation = Reservation::tcp();
         let control = control_reservation.address();
+        let ws_reservation = Reservation::tcp();
+        let ws_port = ws_reservation.address().port();
         let extra = extra.map(|extra| {
             let (name, reservation) = match extra {
                 Extra::Tcp(name) => (name, Reservation::tcp()),
@@ -172,17 +188,25 @@ impl RunningRelay {
             .env("BIND_ADDR", "127.0.0.1")
             .env("HTTP_PORT", address.port().to_string())
             .env("CONTROL_PORT", control.port().to_string())
+            .env("WS_PORT", ws_port.to_string())
             .env("TOKIO_WORKER_THREADS", "2")
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         drop(reservation);
         drop(control_reservation);
+        drop(ws_reservation);
+        let data_dir = command
+            .get_envs()
+            .find_map(|(name, value)| (name == "DATA_DIR").then_some(value).flatten())
+            .expect("DATA_DIR")
+            .to_owned();
         let extra = extra.map(|(address, _reservation)| address);
         let child = command.spawn().expect("start Relay");
         let mut server = Self {
             child: Some(child),
             address,
             control,
+            ws: address,
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
@@ -194,6 +218,7 @@ impl RunningRelay {
                 .expect("check Relay");
             assert!(exited.is_none(), "Relay exited before listening");
             if TcpStream::connect_timeout(&address, Duration::from_millis(50)).is_ok() {
+                server.ws.set_port(stored_ws_port(Path::new(&data_dir)));
                 return (server, extra);
             }
             assert!(Instant::now() < deadline, "Relay did not start listening");
@@ -384,7 +409,7 @@ pub(super) async fn connect_ws(
     subprotocol: Option<&str>,
     origin: Option<&str>,
 ) -> Upgrade {
-    let mut request = format!("ws://{}/ws", server.address)
+    let mut request = format!("ws://{}/ws", server.ws)
         .into_client_request()
         .expect("build WebSocket request");
     if let Some(subprotocol) = subprotocol {

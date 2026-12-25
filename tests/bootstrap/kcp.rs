@@ -45,14 +45,14 @@ impl io::Write for Datagrams {
 }
 
 /// A minimal client built on a plain KCP control block.
-struct Client {
+pub(super) struct Client {
     socket: Arc<UdpSocket>,
     kcp: Kcp<Datagrams>,
     started: Instant,
 }
 
 impl Client {
-    async fn connect(address: SocketAddr, conv: u32) -> Self {
+    pub(super) async fn connect(address: SocketAddr, conv: u32) -> Self {
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
             .await
             .expect("bind client");
@@ -74,12 +74,12 @@ impl Client {
         self.kcp.flush().expect("flush KCP");
     }
 
-    fn send(&mut self, data: &[u8]) {
+    pub(super) fn send(&mut self, data: &[u8]) {
         self.kcp.send(data).expect("queue KCP message");
         self.tick();
     }
 
-    fn send_message(&mut self, message: Message) {
+    pub(super) fn send_message(&mut self, message: Message) {
         self.send(&message.into_data());
     }
 
@@ -124,7 +124,7 @@ impl Client {
     }
 
     /// The next message that is not a server keepalive.
-    async fn read_packet(&mut self) -> Vec<u8> {
+    pub(super) async fn read_packet(&mut self) -> Vec<u8> {
         loop {
             let message = self.read().await;
             if message.len() > 1 {
@@ -133,7 +133,7 @@ impl Client {
         }
     }
 
-    async fn read_json(&mut self, opcode: u8) -> Value {
+    pub(super) async fn read_json(&mut self, opcode: u8) -> Value {
         let packet = self.read_packet().await;
         assert_eq!(packet[0], opcode);
         serde_json::from_slice(&packet[3..]).expect("packet JSON")

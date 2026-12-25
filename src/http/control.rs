@@ -20,7 +20,7 @@ use crate::{
     room::{AcceptedMatch, MatchMember, RoomError},
 };
 
-use super::{PublicState, admin, lifecycle::Operation};
+use super::{PublicState, admin, lifecycle::Operation, listeners::ApplyError};
 
 pub(super) fn router(state: Arc<PublicState>) -> Router {
     Router::new()
@@ -113,9 +113,13 @@ async fn accept(State(state): State<Arc<PublicState>>, request: Request) -> Resp
     let admin = state.admin();
     let response = AcceptedMatch {
         client_host: client_host.clone(),
-        client_port: startup.client_port,
+        client_port: state.client_port(),
         token_ttl_seconds: admin.matchmaking_join_token_ttl_sec,
     };
+    // A paused Relay would hand out tokens that cannot be used.
+    if state.paused() {
+        return error(StatusCode::CONFLICT, "DRAINING", "Server is draining");
+    }
     match state.rooms.accept_match(admin, match_id, members, response) {
         Ok(data) => Json(Envelope {
             success: true,
@@ -420,7 +424,23 @@ async fn lifecycle(
     if !command(&state, request).await {
         return invalid();
     }
-    match state.transition(operation) {
+    let result = match operation {
+        // Reset also applies the saved transport settings. It runs in its own
+        // task so that a caller who hangs up cannot leave it half done.
+        Operation::Reset => {
+            let state = Arc::clone(&state);
+            match tokio::spawn(async move { state.reset().await }).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(ApplyError::Room(error))) => Err(error),
+                Ok(Err(ApplyError::Port(message))) => {
+                    return error(StatusCode::CONFLICT, "CONFLICT", message);
+                }
+                _ => Err(RoomError::Unavailable),
+            }
+        }
+        _ => state.transition(operation),
+    };
+    match result {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(RoomError::Busy) => error(StatusCode::CONFLICT, "SERVER_BUSY", "Server is busy"),
         Err(_) => error(

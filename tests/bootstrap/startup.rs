@@ -200,12 +200,12 @@ fn invalid_transport_settings_stop_startup() {
 }
 
 #[test]
-fn client_port_follows_the_http_port() {
+fn client_port_follows_the_websocket_port() {
     let data = tempdir().expect("create test state directory");
     let server = RunningRelay::start(&mut relay(data.path()));
     assert_eq!(
         server.get("/api/protocols")["data"]["protocols"][0]["port"],
-        server.address.port()
+        server.ws.port()
     );
 }
 

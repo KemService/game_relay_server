@@ -2,7 +2,7 @@
 
 WebSocket, TCP, and KCP relay for Direct rooms and for matches allocated by Game Matchmaking Server. One Relay instance can serve both flows.
 
-Game clients connect to the public listener (default `7778`) and speak subprotocol `relay.v1`. Raw TCP clients are also accepted when `ENABLE_TCP=true` (default port `7777`), and KCP clients when `ENABLE_KCP=true` (UDP `7779`). WebSocket can be turned off with `ENABLE_WEB_SOCKET=false`; at least one of the three must stay enabled. Operators manage the instance on the control listener (default `9000`).
+The public HTTP API listens on `7778`. Game clients speak subprotocol `relay.v1` over WebSocket (`7780`), raw TCP (`7777`, off by default) or KCP (UDP `7779`, off by default); at least one of the three must stay enabled. Operators manage the instance, including the transports, on the control listener (default `9000`).
 
 Until the Relay is registered and verified with Matchmaking, it does not accept Matchmaking allocations. Direct rooms can still be created with `POST /api/rooms/direct` and played over `/ws`. After verification, Matchmaking can allocate matches on the same process.
 
