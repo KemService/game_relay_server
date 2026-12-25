@@ -77,6 +77,18 @@ When the operator enables TCP, `protocols` has a second entry:
 
 A TCP stream can split or merge messages, so read exactly 4 bytes, then exactly `length` bytes. TCP and WebSocket players can share a room. Tokens travel in clear text unless a TLS proxy is in front.
 
+### KCP
+
+When the operator enables KCP, `protocols` also lists `{ "name": "kcp", "port": 7779, ... }` (UDP).
+
+1. Create a KCP control block with a random non-zero `conv`, message mode, MTU 1400 or lower, and `nodelay(1, 10, 2, 1)`.
+2. Send the authentication command as the first message; no length prefix is needed.
+3. Call `ikcp_update` on a timer (about every 10 ms) for as long as the session lives.
+4. Answer each 1-byte keepalive with a 1-byte message.
+5. To leave for good, send close code `1000` and keep updating until it is acknowledged.
+
+If the client's address changes (for example Wi-Fi to mobile data), open a new session and send `RECONNECT`. See [KCP transport](protocol.md#kcp-transport). Traffic is not encrypted.
+
 ## Direct rooms
 
 Use this path when `direct_rooms_enabled` is true. The game client talks only to the Relay.

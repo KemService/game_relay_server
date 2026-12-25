@@ -8,11 +8,13 @@ services:
       PUBLIC_LISTEN_ADDR: "0.0.0.0:7778"
       CONTROL_LISTEN_ADDR: "0.0.0.0:9000"
       TCP_LISTEN_ADDR: "0.0.0.0:7777"
+      KCP_LISTEN_ADDR: "0.0.0.0:7779"
     ports:
       - "${PUBLIC_PORT:-7778}:7778"
       - "${CONTROL_PORT:-9000}:9000"
-      # Same port on both sides: discovery advertises the listen port. Unused unless ENABLE_TCP=true.
+      # Same port on both sides: discovery advertises the listen port. Unused unless enabled.
       - "7777:7777"
+      - "7779:7779/udp"
     volumes:
       - relay-data:/data
     stop_grace_period: "${SHUTDOWN_GRACE_SEC:-10}s"

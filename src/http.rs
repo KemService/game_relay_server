@@ -3,6 +3,7 @@
 mod admin;
 mod control;
 mod direct;
+mod kcp;
 mod lifecycle;
 mod tcp;
 mod upgrade;
@@ -71,6 +72,11 @@ impl Relay {
         }
         if !(1..=Semaphore::MAX_PERMITS).contains(&startup.peer_outbound_queue_size) {
             return Err("PEER_OUTBOUND_QUEUE_SIZE");
+        }
+        if startup.kcp_listen_addr.is_some()
+            && startup.max_packet_size_bytes > crate::transport::KCP_MAX_MESSAGE_SIZE
+        {
+            return Err("MAX_PACKET_SIZE_BYTES");
         }
         let connections = Arc::new(Semaphore::new(startup.max_connections));
         let (admin_generation, admin) = config.store.admin_snapshot();
@@ -150,6 +156,13 @@ async fn protocols(State(state): State<Arc<PublicState>>) -> Json<ApiResult<Disc
         })
         .chain(startup.tcp_listen_addr.map(|address| Protocol {
             name: "tcp",
+            path: None,
+            port: address.port(),
+            secure: false,
+            subprotocol: SUBPROTOCOL,
+        }))
+        .chain(startup.kcp_listen_addr.map(|address| Protocol {
+            name: "kcp",
             path: None,
             port: address.port(),
             secure: false,

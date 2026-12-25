@@ -18,6 +18,8 @@ pub struct StartupConfig {
     pub public_port: u16,
     /// `None` unless `ENABLE_TCP` is set.
     pub tcp_listen_addr: Option<SocketAddr>,
+    /// UDP address, `None` unless `ENABLE_KCP` is set.
+    pub kcp_listen_addr: Option<SocketAddr>,
     pub control_listen_addr: SocketAddr,
     pub ws_allowed_origins: AllowedOrigins,
     pub public_ws_secure: bool,
@@ -118,6 +120,12 @@ impl StartupConfig {
             None
         };
 
+        let kcp_listen_addr = if parsed("ENABLE_KCP", false)? {
+            Some(listen_addr("KCP_LISTEN_ADDR", 7779)?)
+        } else {
+            None
+        };
+
         Ok(Self {
             log_level,
             data_dir,
@@ -125,6 +133,7 @@ impl StartupConfig {
             public_listen_addr: listen_addr("PUBLIC_LISTEN_ADDR", 7778)?,
             public_port: nonzero("PUBLIC_PORT", 7778)?,
             tcp_listen_addr,
+            kcp_listen_addr,
             control_listen_addr: listen_addr("CONTROL_LISTEN_ADDR", 9000)?,
             ws_allowed_origins: allowed_origins()?,
             public_ws_secure: parsed("PUBLIC_WS_SECURE", false)?,

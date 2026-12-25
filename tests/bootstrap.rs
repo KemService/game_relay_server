@@ -2,6 +2,8 @@
 mod admin;
 #[path = "bootstrap/direct.rs"]
 mod direct;
+#[path = "bootstrap/kcp.rs"]
+mod kcp;
 #[path = "bootstrap/matchmaking.rs"]
 mod matchmaking;
 #[path = "bootstrap/registration_recovery.rs"]

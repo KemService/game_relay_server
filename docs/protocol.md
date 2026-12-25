@@ -2,7 +2,7 @@
 
 This document is the wire reference for game clients. For the integration flow, see [client.md](client.md).
 
-Clients use WebSocket binary frames, or raw TCP when the operator sets `ENABLE_TCP=true`. Both share rooms, opcodes, and limits. KCP is not available.
+Clients use WebSocket binary frames, raw TCP when the operator sets `ENABLE_TCP=true`, or KCP over UDP with `ENABLE_KCP=true`. All share rooms, opcodes, and limits.
 
 ## Transport
 
@@ -12,7 +12,7 @@ Clients use WebSocket binary frames, or raw TCP when the operator sets `ENABLE_T
 - Native SDKs may omit the `Origin` header. Browser clients must send an Origin allowed by `WS_ALLOWED_ORIGINS`.
 - Default maximum frame size: `MAX_PACKET_SIZE_BYTES` (65536). `GET /api/protocols` returns the live value as `max_packet_size_bytes`.
 
-Every Relay frame is one WebSocket binary message, or one TCP message body.
+Every Relay frame is one WebSocket binary message, one TCP message body, or one KCP message.
 
 ## TCP transport
 
@@ -36,6 +36,24 @@ offset  size    field
 - Where this document says the server closes with a code, over TCP it sends the 2-byte close message and then closes the socket.
 - A `length` above the packet limit is `PACKET_TOO_LARGE` and closes the connection.
 - A connection is closed without any message when the server is stopped or at `MAX_CONNECTIONS`.
+
+## KCP transport
+
+The KCP listener (`KCP_LISTEN_ADDR`, UDP, default port `7779`) speaks plain [KCP](https://github.com/skywind3000/kcp): no extra header, handshake, or encryption. The protocol version is `relay.v1`.
+
+- The client picks a `conv` (use a random non-zero `u32`) and sends its authentication command as the first message. The session is identified by source address and `conv`.
+- Use message mode (`stream = 0`). Each KCP message is one of:
+
+| Message length | Body |
+| --- | --- |
+| `1` | Keepalive (any byte; the server sends `0x00`) |
+| `2` | Close code (`u16`, big-endian) |
+| `3` or more | One Relay frame |
+
+- Keepalive, close, and packet-limit rules are those of [TCP transport](#tcp-transport), with the 1-byte keepalive.
+- The server uses MTU 1400, windows of 128, and no-delay mode (`nodelay=1, interval=10, resend=2, nc=1`). Clients should match it, and must keep calling `ikcp_update`.
+- A message is at most 127 fragments, so `MAX_PACKET_SIZE_BYTES` cannot exceed 174752 while KCP is enabled.
+- KCP sessions use at most half of `MAX_CONNECTIONS`. Datagrams that cannot open a session are ignored.
 
 ## Frame layout
 

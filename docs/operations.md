@@ -8,9 +8,10 @@ The process reads configuration from the environment, stores durable state in SQ
 | --- | --- | --- |
 | Public | `PUBLIC_LISTEN_ADDR=0.0.0.0:7778` | Game HTTP and WebSocket (`/healthz`, `/api/protocols`, `/api/rooms/direct`, `/ws`) |
 | TCP (optional) | `TCP_LISTEN_ADDR=0.0.0.0:7777` | Raw TCP game clients; only when `ENABLE_TCP=true` |
+| KCP (optional) | `KCP_LISTEN_ADDR=0.0.0.0:7779` (UDP) | KCP game clients; only when `ENABLE_KCP=true` |
 | Control | `CONTROL_LISTEN_ADDR=0.0.0.0:9000` | Admin UI, Admin API, and Matchmaking callbacks |
 
-TCP is off by default and has no TLS. Its port is advertised from `TCP_LISTEN_ADDR`, so keep the same port number through Docker or NAT mapping. KCP is not available; ignore its commented variables in `.env.example`.
+TCP and KCP are off by default and are not encrypted. Their ports are advertised from the listen addresses, so keep the same port numbers through Docker or NAT mapping, and open UDP for KCP.
 
 ## Durable state
 
@@ -106,7 +107,7 @@ docker compose up -d --build
 docker compose stop
 ```
 
-[`docker-compose.yml`](../docker-compose.yml) builds the image, mounts volume `relay-data` at `/data`, publishes `PUBLIC_PORT`, `CONTROL_PORT`, and TCP port `7777`, and uses `SHUTDOWN_GRACE_SEC` as `stop_grace_period`.
+[`docker-compose.yml`](../docker-compose.yml) builds the image, mounts volume `relay-data` at `/data`, publishes `PUBLIC_PORT`, `CONTROL_PORT`, TCP port `7777`, and UDP port `7779`, and uses `SHUTDOWN_GRACE_SEC` as `stop_grace_period`.
 
 Set `CLIENT_HOST` and `CLIENT_PORT` to the address clients use on the host or public proxy, not the container bind address.
 

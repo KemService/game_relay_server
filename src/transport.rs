@@ -1,5 +1,6 @@
 //! Binary transport and peer session entry points.
 
+mod kcp;
 mod session;
 mod tcp;
 mod websocket;
@@ -7,6 +8,7 @@ mod websocket;
 use bytes::Bytes;
 use futures_util::{Sink, Stream};
 
+pub(crate) use kcp::{MAX_MESSAGE_SIZE as KCP_MAX_MESSAGE_SIZE, kcp_session};
 pub(crate) use session::{SessionLimits, run_peer};
 pub(crate) use tcp::TcpTransport;
 pub(crate) use websocket::WebSocketTransport;
