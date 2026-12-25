@@ -1,0 +1,133 @@
+# Admin UI
+
+This guide is for operators using the Relay Admin site. Deployment, environment variables, and the control API are in [operations.md](operations.md).
+
+Admin is served on the **control** listener, not the public game port. Default URL:
+
+```text
+http://127.0.0.1:9000/admin
+```
+
+Use the host and port that match `CONTROL_LISTEN_ADDR` or the published `CONTROL_PORT`. Put this listener on a trusted network. Do not expose it as a public game endpoint.
+
+## Sign in
+
+The first process start creates the root account from `ADMIN_ROOT_USERNAME` and `ADMIN_ROOT_PASSWORD`. After that, sign in at `/admin/login`.
+
+Successful login sets cookie `relay_admin` (`HttpOnly`, `SameSite=Strict`, `Path=/`, 12 hours). Logout clears the cookie.
+
+Login is limited to 30 attempts per client IP per minute.
+
+Usernames are 3–32 characters: ASCII letters, digits, `.`, `_`, or `-`. Passwords are 8–128 characters.
+
+## Accounts
+
+| Status | Meaning |
+| --- | --- |
+| `pending` | Self-registered; cannot use Admin pages until root approves |
+| `active` | Can sign in. Non-root users also need `view` or `edit` |
+| `disabled` | Sign-in blocked |
+
+| Role | Access |
+| --- | --- |
+| Root | All pages, account management, configuration, Matchmaking, lifecycle |
+| `edit` | View and change configuration, Matchmaking, drain/resume, lifecycle |
+| `view` | Read dashboard, configuration, and Matchmaking status |
+
+Self-registration is at `/admin/register`. Pending users land on `/admin/pending-notice`. Root approves, sets permission, disables, enables, or deletes accounts on `/admin/accounts` and `/admin/pending`. Root cannot be removed through those account actions.
+
+Any signed-in user can change their own password at `/admin/password`.
+
+State-changing Admin requests must include an `Origin` that matches the request `Host` (`http://` or `https://`). A missing or mismatched Origin is `403`.
+
+## Pages
+
+| Path | Purpose |
+| --- | --- |
+| `/admin/login` | Sign in |
+| `/admin/register` | Request an account |
+| `/admin/pending-notice` | Waiting for approval |
+| `/admin` | Health and lifecycle controls |
+| `/admin/configuration` | Room and timeout policy |
+| `/admin/matchmaking` | Matchmaking connection and registration |
+| `/admin/accounts` | Account list (root) |
+| `/admin/pending` | Pending approvals (root) |
+| `/admin/password` | Change password |
+
+## Dashboard
+
+`/admin` shows instance health from `/internal/health`:
+
+- `active_matches`, `player_count`, `bot_count`
+- `max_matches`, `max_players`, `max_bots`
+- `status`: `READY`, `FULL`, or `DRAINING`
+
+Users with `edit` or root can:
+
+| Action | Effect |
+| --- | --- |
+| Drain | Stop accepting new Matchmaking accepts. Existing rooms continue. Direct room create is unchanged. Health reports `DRAINING`. |
+| Resume | Accept Matchmaking matches again. |
+| Start | Bring a stopped instance back to running, or retry Matchmaking registration when already running. |
+| Stop | Mark the instance stopped. Fails with `SERVER_BUSY` while any room still exists. |
+| Reset | Same empty-room requirement as Stop, and clears accepted-match replay records. |
+
+Drain and resume persist across restarts. Stop and reset succeed only when the room list is empty.
+
+## Configuration
+
+`/admin/configuration` edits the values seeded from the environment on first boot:
+
+| Field | Meaning |
+| --- | --- |
+| `DIRECT_ROOMS_ENABLED` | Allow `POST /api/rooms/direct` |
+| `MAX_ROOMS` | Shared room cap |
+| `MAX_PLAYERS` | Human slot cap across rooms |
+| `MAX_BOTS` | Bot slot cap; `0` disallows bots |
+| `ROOM_MAX_PLAYERS` | Per-room human cap |
+| `DIRECT_MASTER_JOIN_TIMEOUT_SEC` | Direct Master must join after create |
+| `DIRECT_MATCH_START_TIMEOUT_SEC` | Direct match must start after Master join |
+| `MATCHMAKING_JOIN_TOKEN_TTL_SEC` | Matchmaking join token lifetime |
+| `MATCHMAKING_MATCH_START_TIMEOUT_SEC` | Matchmaking lobby fill timeout |
+| `ROOM_EMPTY_TIMEOUT_SEC` | Close an empty room |
+| `ROOM_MAX_DURATION_SEC` | Match duration cap; `0` means unlimited |
+| `AUTH_TIMEOUT_SEC` | WebSocket must authenticate in this time |
+
+`view` users can read these values. `edit` and root can save them. Existing rooms keep the limits copied at allocation time. New rooms and new WebSocket authentications use the updated values.
+
+These settings are **not** on this page and need a process restart after an environment change: listen addresses, `CLIENT_HOST`, `CLIENT_PORT`, `CONTROL_URL`, packet and queue limits, ping/idle timeouts, `RECONNECT_GRACE_SEC`, `MASTER_JOIN_TIMEOUT_SEC`, `WS_ALLOWED_ORIGINS`, `PUBLIC_WS_SECURE`, `DATA_DIR`, and `MM_CA_CERT_PATH`.
+
+## Matchmaking
+
+`/admin/matchmaking` shows status:
+
+| Status | Meaning |
+| --- | --- |
+| `unregistered` | Not enrolled. Direct rooms can still run. |
+| `pending_verify` | Register succeeded; waiting for Matchmaking to call verify. |
+| `verified` | Matchmaking may allocate matches. Discovery reports `matchmaking_enabled: true`. |
+
+Editable fields: `MATCHMAKING_AUTO_REGISTER`, `REGION`, the four `MM_SERVERS_*_URL` values, and `MM_REGISTRATION_KEY`. The API returns `registration_key_set` instead of the key itself.
+
+`CONTROL_URL` is not edited here. It always comes from the environment.
+
+Rules:
+
+- Connection URLs must be HTTPS.
+- While status is not `unregistered`, changing URLs, region, or the Registration Key returns `409` / `CONFLICT`. Deregister first.
+- Register requires `CLIENT_HOST` and a complete connection set.
+- Register is a no-op success if already pending verify or verified.
+- Deregister calls Matchmaking `/deregister` and clears local enrollment. If the remote call fails, local enrollment is still cleared and the response includes a warning.
+- After Deregister, boot auto-register stays suppressed until you Register again or enable auto-register while unregistered.
+
+If Register returns a conflict, Matchmaking already has a record for this instance. Fix that record on Matchmaking Admin. Do not edit `relay.sqlite` by hand.
+
+The Relay does not heartbeat Matchmaking. A graceful process stop sends `/offline`. The next start sends `/online` when a `server_secret` is stored.
+
+## What Admin does not do
+
+- It does not change `CLIENT_HOST`, listen ports, or `CONTROL_URL`.
+- It does not show `server_secret`, session tokens, or password hashes.
+- It does not replace Matchmaking Admin. Matchmaking still issues Registration Keys and calls this Relay.
+
+Return to [operations.md](operations.md) for Compose, TLS, backups, and startup failures.
