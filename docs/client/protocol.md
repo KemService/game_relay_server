@@ -1,22 +1,22 @@
 # Relay protocol (`relay.v1`)
 
-This document is the wire reference for game clients. For the integration flow, see [client.md](client.md).
+This document is the wire reference for game clients. For the integration flow, see [integration.md](integration.md). Numbers given as "default" are server settings the operator can change.
 
 Clients use WebSocket binary frames, raw TCP, or KCP over UDP, depending on which transports the operator has switched on. All share rooms, opcodes, and limits.
 
 ## Transport
 
-- Path: `/ws` on the WebSocket listener (`WS_PORT`, default `7780`), which is separate from the HTTP API.
+- Path: `/ws` on the WebSocket port (default `7780`), which is separate from the HTTP API.
 - Subprotocol: `relay.v1` (required). The handshake fails with HTTP `400` and `UNSUPPORTED_VERSION` if the client does not offer it.
 - Messages: WebSocket **binary** frames. A text frame is treated as `INVALID_FRAME`.
-- Native SDKs may omit the `Origin` header. Browser clients must send an Origin allowed by `WS_ALLOWED_ORIGINS`.
-- Default maximum frame size: `MAX_PACKET_SIZE_BYTES` (65536). `GET /api/protocols` returns the live value as `max_packet_size_bytes`.
+- Native SDKs may omit the `Origin` header. Browser clients must send an Origin the server allows.
+- Maximum frame size: 65536 bytes by default. `GET /api/protocols` returns the live value as `max_packet_size_bytes`.
 
 Every Relay frame is one WebSocket binary message, one TCP message body, or one KCP message.
 
 ## TCP transport
 
-The TCP listener (`TCP_PORT`, default `7777`) has no handshake and no TLS. The protocol version is `relay.v1`. Every message is a length followed by that many bytes:
+The TCP listener (default port `7777`) has no handshake and no TLS. The protocol version is `relay.v1`. Every message is a length followed by that many bytes:
 
 ```text
 offset  size    field
@@ -31,15 +31,15 @@ offset  size    field
 | `3` or more | One Relay frame, as in [Frame layout](#frame-layout) | Binary message |
 | `1` | `INVALID_FRAME` | |
 
-- The server sends a keepalive every `TCP_PING_INTERVAL_SEC`. The client must send traffic (a keepalive or `PING`) within `TCP_IDLE_TIMEOUT_SEC`.
+- The server sends a keepalive every 15 seconds (default). The client must send traffic (a keepalive or `PING`) within the idle timeout (default 45 seconds).
 - A client that sends close code `1000` leaves permanently. A connection that drops without it keeps the slot for reconnect.
 - Where this document says the server closes with a code, over TCP it sends the 2-byte close message and then closes the socket.
 - A `length` above the packet limit is `PACKET_TOO_LARGE` and closes the connection.
-- A connection is closed without any message when the server is stopped or at `TCP_MAX_CONNECTIONS`.
+- A connection is closed without any message when the server is paused, stopped or full.
 
 ## KCP transport
 
-The KCP listener (`KCP_PORT`, UDP, default `7779`) speaks plain [KCP](https://github.com/skywind3000/kcp): no extra header, handshake, or encryption. The protocol version is `relay.v1`.
+The KCP listener (UDP, default port `7779`) speaks plain [KCP](https://github.com/skywind3000/kcp): no extra header, handshake, or encryption. The protocol version is `relay.v1`.
 
 - The client picks a `conv` (use a random non-zero `u32`) and sends its authentication command as the first message. The session is identified by source address and `conv`.
 - Use message mode (`stream = 0`). Each KCP message is one of:
@@ -51,9 +51,9 @@ The KCP listener (`KCP_PORT`, UDP, default `7779`) speaks plain [KCP](https://gi
 | `3` or more | One Relay frame |
 
 - Keepalive, close, and packet-limit rules are those of [TCP transport](#tcp-transport), with the 1-byte keepalive.
-- By default the server uses MTU 1400, windows of 128, and no-delay mode (`nodelay=1, interval=10, resend=2, nc=1`). The operator can change these with `KCP_MTU`, `KCP_WINDOW`, `KCP_NODELAY`, `KCP_INTERVAL_MS`, `KCP_FAST_RESEND` and `KCP_CONGESTION_CONTROL`. Clients should match, and must keep calling `ikcp_update`.
-- A message is at most 127 fragments, so `MAX_PACKET_SIZE_BYTES` cannot exceed `127 * (KCP_MTU - 24)` while KCP is enabled (174752 with the default MTU).
-- KCP sessions use at most `KCP_MAX_CONNECTIONS` (default 2500), with their own `KCP_PING_INTERVAL_SEC` and `KCP_IDLE_TIMEOUT_SEC`. Datagrams that cannot open a session are ignored.
+- By default the server uses MTU 1400, windows of 128, and no-delay mode (`nodelay=1, interval=10, resend=2, nc=1`). The operator can change these. Clients should match, and must keep calling `ikcp_update`.
+- A message is at most 127 fragments.
+- Keepalive interval and idle timeout default to 15 and 45 seconds. Datagrams that cannot open a session are ignored, so a paused or full server does not answer.
 
 ## Frame layout
 
@@ -107,7 +107,7 @@ Unknown opcodes, server-only opcodes (`0x06`, `0x10`–`0x13`, `0x15`, `0x17`, `
 
 The first frame after the WebSocket handshake must be an authentication command: `AUTH_JOIN`, `JOIN_DIRECT_MASTER`, `JOIN_DIRECT_GUEST`, or `RECONNECT`. Any other opcode before admission is `NOT_AUTHENTICATED`. After admission, sending an authentication opcode is `INVALID_REQUEST`.
 
-The server disconnects a socket that does not send an authentication frame within `AUTH_TIMEOUT_SEC` (Admin-configurable, default 10 seconds).
+The server closes with `1008` a connection that does not send an authentication frame in time (default 10 seconds).
 
 ## JSON commands
 
@@ -157,9 +157,9 @@ Gameplay payloads are opaque bytes. The Relay does not parse them.
 | `RELAY_MULTICAST` | Current Master | Ignored | See below |
 | `RELAY_PEER_PRIVATE` | Any admitted peer | Target peer | Game bytes |
 
-`RELAY_TO_PEER`, `RELAY_BROADCAST`, and `RELAY_MULTICAST` from a non-Master return `NOT_MASTER`. Repeated `NOT_MASTER` violations can close the socket (`MAX_PROTOCOL_VIOLATIONS`, default 5).
+`RELAY_TO_PEER`, `RELAY_BROADCAST`, and `RELAY_MULTICAST` from a non-Master return `NOT_MASTER`. Repeated `NOT_MASTER` violations close the connection with `1008` (default: the 5th).
 
-If the Master is not yet assigned, `RELAY_TO_MASTER` is queued up to `PRE_MASTER_QUEUE_SIZE` (default 128). A full queue returns `SERVICE_UNAVAILABLE`. A Master sending `RELAY_TO_MASTER` gets `TARGET_NOT_FOUND`.
+While no Master is assigned or the Master is disconnected, `RELAY_TO_MASTER` is queued, up to 128 messages per room by default. A full queue returns `SERVICE_UNAVAILABLE`. A Master sending `RELAY_TO_MASTER` gets `TARGET_NOT_FOUND`.
 
 Multicast payload:
 
@@ -177,7 +177,7 @@ Relay frames have no `request_id`. Success is silent. Failure is a `0x06` respon
 
 Client ping `0x30` payload is exactly 8 bytes: a big-endian `u64` nonce. The server replies with pong `0x31`, `peer_id` `0`, and the same 8 bytes.
 
-The server also sends WebSocket ping frames every `WS_PING_INTERVAL_SEC` (default 15). A connection with no inbound activity for `WS_IDLE_TIMEOUT_SEC` (default 45) is closed with code `1008`.
+The server also sends WebSocket ping frames (every 15 seconds by default). A connection with no inbound activity for the idle timeout (default 45 seconds) is closed with code `1008`.
 
 ## Server opcodes
 
@@ -272,7 +272,7 @@ Event frames use `peer_id` `0` and JSON `{ "data": { … } }`.
 | `0x1E` | `{ "started_at" }` |
 | `0x27` | `{ "sender_peer_id", "scope", "message" }` — `scope`: `room` or `private` |
 
-The joining or reconnecting peer does not receive its own `PEER_JOINED` event. Chat is delivered to other peers; the sender receives the command response.
+The joining or reconnecting peer does not receive its own `PEER_JOINED` event. Lock, invite code and match start events go to every peer, including the Master who caused them. Chat is delivered to other peers; the sender receives the command response.
 
 Room close reasons:
 
@@ -280,13 +280,13 @@ Room close reasons:
 | --- | --- |
 | `master_closed` | Master sent `CLOSE_ROOM` |
 | `master_left` | Defined close reason. Current rooms migrate the Master instead of closing when the Master leaves |
-| `empty_timeout` | No connected or reserved peers for `ROOM_EMPTY_TIMEOUT_SEC` |
-| `max_duration` | `ROOM_MAX_DURATION_SEC` elapsed after match start (`0` disables) |
+| `empty_timeout` | No connected or reserved peers (default 15 seconds) |
+| `max_duration` | Match reached the duration cap (default 2 hours) |
 | `server_shutdown` | Process shutdown or stop |
 | `join_timeout` | Direct Master did not join in time, or Matchmaking tokens expired before the room filled |
-| `start_timeout` | Direct match was not started in time, or a Matchmaking peer left during lobby |
+| `start_timeout` | Direct match was not started in time, the Matchmaking lobby did not fill, or a Matchmaking player left it |
 
-When the Master disconnects, `MASTER_DISCONNECT_POLICY` is `migrate`: another connected peer becomes Master and the room emits `MASTER_CHANGED`. If nobody is connected, the next reconnecting peer can become Master.
+A dropped Master keeps the role during the reconnect grace period. When the Master leaves for good, or the grace period ends, another connected peer becomes Master and the room emits `MASTER_CHANGED`. If nobody is connected, the next peer to join or reconnect becomes Master.
 
 ## HTTP JSON envelope
 
@@ -332,13 +332,13 @@ Names and messages are stable. Match on `error_code`, not on the English message
 
 `TOKEN_EXPIRED` is reserved in the protocol. Expired Direct Master tokens and unknown reconnect tokens currently return `INVALID_TOKEN`. A guest invite for a started match returns `MATCH_ALREADY_STARTED`. A guest invite before the Master has joined returns `ROOM_NOT_READY`.
 
-Failed authentication closes the WebSocket with code `1008`, or `1009` for `PACKET_TOO_LARGE`.
+Failed authentication closes the connection with code `1008`, or `1009` for `PACKET_TOO_LARGE`.
 
 ## Rate limits
 
-After admission, inbound frames are limited to `MAX_PACKETS_PER_SEC` (default 120) with a burst of twice that. Excess frames are dropped. The first drop in a burst may return `RATE_LIMITED`. After `RATE_LIMIT_KICK_AFTER` dropped frames (default 50), the socket closes with `1008`.
+After admission, inbound frames are limited to 120 per second by default, with a burst of twice that. Excess frames are dropped. The first dropped frame of a connection returns `RATE_LIMITED`; later ones are silent. Once a connection has had 50 frames dropped (default), it is closed with `1008`.
 
-`POST /api/rooms/direct` is limited to 120 requests per second on the process.
+`POST /api/rooms/direct` is limited to 120 requests per second for the whole server.
 
 ## Mode rules
 

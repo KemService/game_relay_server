@@ -1,6 +1,6 @@
 # Admin UI
 
-This guide is for operators using the Relay Admin site. Deployment, environment variables, and the control API are in [operations.md](operations.md).
+This guide is for operators using the Relay Admin site. Deployment is in [operations.md](operations.md), environment variables in [configuration.md](configuration.md), and the APIs behind these pages in [api.md](api.md).
 
 Admin is served on the **control** listener, not the public game port. Default URL:
 

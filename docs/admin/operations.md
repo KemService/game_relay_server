@@ -1,8 +1,8 @@
 # Operations
 
-This guide is for people who deploy and run `game_relay_server`. Day-to-day Admin UI tasks are in [admin.md](admin.md). Game clients use [client.md](client.md).
+This guide is for people who deploy and run `game_relay_server`. Day-to-day Admin UI tasks are in [admin-ui.md](admin-ui.md), every environment variable in [configuration.md](configuration.md), and the operator APIs in [api.md](api.md). Game client developers have their own [guide](../client/integration.md).
 
-The process reads configuration from the environment, stores durable state in SQLite, and listens on two sockets:
+The process reads configuration from the environment, stores durable state in SQLite, and opens these listeners:
 
 | Listener | Default bind | Purpose |
 | --- | --- | --- |
@@ -12,9 +12,40 @@ The process reads configuration from the environment, stores durable state in SQ
 | KCP (optional) | `KCP_PORT=7779` (UDP) | KCP game clients |
 | Control | `CONTROL_PORT=9000` | Admin UI, Admin API, and Matchmaking callbacks |
 
-The environment only seeds the transport settings; change them on [Admin > Transports](admin.md#transports). A game port that cannot be bound at startup is logged and left closed so it can be corrected there.
+The environment only seeds the transport settings; change them on [Admin > Transports](admin-ui.md#transports). A game port that cannot be bound at startup is logged and left closed so it can be corrected there.
 
 TCP and KCP are off by default and are not encrypted. Their ports are advertised from the listen addresses, so keep the same port numbers through Docker or NAT mapping, and open UDP for KCP.
+
+## Quick start (Docker, Direct rooms only)
+
+1. Copy the template:
+
+   ```sh
+   cp .env.example .env
+   ```
+
+2. In `.env`, set at least:
+
+   ```text
+   ADMIN_ROOT_PASSWORD=<8 to 128 characters>
+   CLIENT_HOST=<host or IP your game clients dial; 127.0.0.1 for local testing>
+   MATCHMAKING_AUTO_REGISTER=false
+   ```
+
+3. Start and check:
+
+   ```sh
+   docker compose up -d --build
+   curl http://127.0.0.1:7778/healthz
+   curl http://127.0.0.1:7778/api/protocols
+   curl -X POST http://127.0.0.1:7778/api/rooms/direct -H "Content-Type: application/json" -d "{}"
+   ```
+
+   The last call returns `201` with a `room_id`, `invite_code` and `join_token`. In Windows PowerShell use `curl.exe`, and pass the body as `--data-raw '{}'`.
+
+4. Open `http://127.0.0.1:9000/admin` and sign in as `ADMIN_ROOT_USERNAME` (`relay-root` in the template).
+
+Before exposing the server, read [TLS and origins](#tls-and-origins) and keep the control port private.
 
 ## Durable state
 
@@ -36,18 +67,9 @@ The first start also needs `ADMIN_ROOT_USERNAME` and `ADMIN_ROOT_PASSWORD` when 
 
 ## Environment variables
 
-All listeners bind `BIND_ADDR` (default `0.0.0.0`); `CONTROL_BIND_ADDR` overrides it for Admin. Each transport has its own `WS_`, `TCP_` or `KCP_` `MAX_CONNECTIONS`, `PING_INTERVAL_SEC` and `IDLE_TIMEOUT_SEC`. The old names `PUBLIC_LISTEN_ADDR`, `PUBLIC_PORT`, `CONTROL_LISTEN_ADDR`, `TCP_LISTEN_ADDR`, `KCP_LISTEN_ADDR`, `MAX_CONNECTIONS` and `KCP_MAX_SESSIONS` stop startup.
+Every variable, with defaults and allowed values, is listed in [configuration.md](configuration.md). [`.env.example`](../../.env.example) is the template.
 
-Copy [`.env.example`](../.env.example) and treat the comments there as the source of names and defaults. The process reads the **process environment**. It does not load `.env` by itself.
-
-| Class | When it applies | Examples |
-| --- | --- | --- |
-| Every boot | Restart the process after a change | Listen addresses, `DATA_DIR`, packet limits, `CLIENT_HOST`, `CONTROL_URL`, `MM_CA_CERT_PATH` |
-| Seed, then Admin | Copied into SQLite only when the stored row is empty | Room capacity, timeouts, `DIRECT_ROOMS_ENABLED`, Matchmaking URLs and key, `MATCHMAKING_AUTO_REGISTER` |
-
-`MATCHMAKING_ENABLED` is accepted as a legacy alias for `MATCHMAKING_AUTO_REGISTER` on first seed.
-
-Never commit `.env`, Registration Keys, `server_secret`, TLS private keys, or database dumps.
+The process reads the **process environment**. It does not load `.env` by itself. Never commit `.env`, Registration Keys, `server_secret`, TLS private keys, or database dumps.
 
 ## Run the binary
 
@@ -112,7 +134,7 @@ docker compose up -d --build
 docker compose stop
 ```
 
-[`docker-compose.yml`](../docker-compose.yml) builds the image, mounts volume `relay-data` at `/data`, publishes `HTTP_PORT`, `CONTROL_PORT`, TCP port `7777`, and UDP port `7779`, and uses `SHUTDOWN_GRACE_SEC` as `stop_grace_period`.
+[`docker-compose.yml`](../../docker-compose.yml) builds the image, mounts volume `relay-data` at `/data`, publishes `HTTP_PORT`, `CONTROL_PORT`, `WS_PORT`, `TCP_PORT`, and `KCP_PORT` (UDP), and uses `SHUTDOWN_GRACE_SEC` as `stop_grace_period`.
 
 Set `CLIENT_HOST` and `CLIENT_PORT` to the address clients use on the host or public proxy, not the container bind address.
 
@@ -120,7 +142,7 @@ Keep the `relay-data` volume when replacing the container. Enrollment and `serve
 
 Direct-only uses `docker-compose.yml` with `MATCHMAKING_AUTO_REGISTER=false`. Do not attach a Matchmaking override for that mode.
 
-[`docker-compose.matchmaking.yml`](../docker-compose.matchmaking.yml) joins the external Docker network `game_matchmaking_server_backend`. A local override file, if you use one, is only for an internal Matchmaking stack (shared network and TLS). It is not part of a Direct-only deployment.
+[`docker-compose.matchmaking.yml`](../../docker-compose.matchmaking.yml) joins the external Docker network `game_matchmaking_server_backend`. A local override file, if you use one, is only for an internal Matchmaking stack (shared network and TLS). It is not part of a Direct-only deployment.
 
 The image runs as uid `10001` and sets `DATA_DIR=/data`.
 
@@ -133,39 +155,7 @@ The image runs as uid `10001` and sets `DATA_DIR=/data`.
 
 ## Control API
 
-Matchmaking and operators call the control listener. Game clients must not use these routes.
-
-Internal Matchmaking envelope:
-
-```json
-{
-  "success": true,
-  "code": "OK",
-  "message": "Healthy",
-  "data": {}
-}
-```
-
-This envelope is different from the public game-client envelope (`error_code` / `error_message`).
-
-| Method | Path | Auth | Result |
-| --- | --- | --- | --- |
-| `GET` | `/internal/health` | Bearer `server_secret`, or Admin session | Counts and `READY` / `FULL` / `DRAINING` |
-| `GET` | `/internal/config` | Same | Current Admin config JSON |
-| `PATCH` | `/internal/config` | Secret, or Admin `edit`/root | Updates Admin config |
-| `POST` | `/internal/drain` | Secret, or Admin `edit`/root | Stop accepting new Matchmaking accepts; body `{}` |
-| `POST` | `/internal/resume` | Secret, or Admin `edit`/root | Resume Matchmaking admission; body `{}` |
-| `POST` | `/internal/lifecycle/start` | Secret, or Admin `edit`/root | Start a stopped instance or retry registration; body `{}` |
-| `POST` | `/internal/lifecycle/stop` | Secret, or Admin `edit`/root | Stop the instance if no rooms remain; body `{}` |
-| `POST` | `/internal/lifecycle/reset` | Secret, or Admin `edit`/root | Reset lifecycle if no rooms remain; body `{}` |
-| `POST` | `/internal/rooms/accept` | Bearer `server_secret` only | Allocate a Matchmaking room |
-| `POST` | `/api/internal/matchmaking/verify` | Bearer `verification_code` | Store `server_secret` |
-
-Admin `view` sessions may `GET` `/internal/health` and `/internal/config` only. Browser Admin calls that mutate state must send a matching `Origin`.
-
-`POST /internal/rooms/accept` returns `404` while unregistered and `401` while pending verify. Success data is `{ "client_host", "client_port", "token_ttl_seconds" }`. Drain returns `DRAINING`. Capacity returns `SERVER_FULL`. Direct room create is not blocked by drain.
-
-Lifecycle commands return `409` / `SERVER_BUSY` if a registration task is still running, or if `stop` / `reset` is requested while rooms still exist.
+Operators and Matchmaking call the control listener. Endpoints, authentication and error codes are in [api.md](api.md). Game clients must not use these routes.
 
 ## Backup and shutdown
 
@@ -187,4 +177,4 @@ Lifecycle commands return `409` / `SERVER_BUSY` if a registration task is still 
 | Restart lost Admin settings | `DATA_DIR` or the Docker volume was not kept. |
 | Config change in `.env` had no effect | The value is seed-only and SQLite already has a row. Change it on Admin, or start with a fresh database. |
 
-See [admin.md](admin.md) for accounts, drain, and Matchmaking buttons.
+See [admin-ui.md](admin-ui.md) for accounts, drain, and Matchmaking buttons.
