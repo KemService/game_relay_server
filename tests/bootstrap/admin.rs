@@ -1,12 +1,12 @@
 use serde_json::json;
 use tempfile::tempdir;
 
-use super::support::{RunningRelay, cookie_from, relay, request_json};
+use super::support::{RunningRelay, cookie_from, relay, request_json, seed_enrollment};
 
 fn start_direct(data: &tempfile::TempDir) -> RunningRelay {
     RunningRelay::start(
         relay(data.path())
-            .env("MATCHMAKING_ENABLED", "false")
+            .env("MATCHMAKING_AUTO_REGISTER", "false")
             .env("DIRECT_ROOMS_ENABLED", "true"),
     )
 }
@@ -127,7 +127,7 @@ fn changing_root_password_env_does_not_override_stored_hash() {
     }
     let server = RunningRelay::start(
         relay(data.path())
-            .env("MATCHMAKING_ENABLED", "false")
+            .env("MATCHMAKING_AUTO_REGISTER", "false")
             .env("ADMIN_ROOT_PASSWORD", "changed-pass-9"),
     );
     let (headers, _) = login(&server, "relayroot", "changed-pass-9");
@@ -373,9 +373,11 @@ fn pending_view_edit_and_root_account_flow() {
 #[test]
 fn matchmaking_bearer_still_reaches_shared_ops_apis() {
     let data = tempdir().expect("create test state directory");
+    let code = "C".repeat(43);
+    seed_enrollment(data.path(), &code, None, true);
     let server = RunningRelay::start(
         relay(data.path())
-            .env("MATCHMAKING_ENABLED", "true")
+            .env("MATCHMAKING_AUTO_REGISTER", "false")
             .env("CLIENT_HOST", "relay.example")
             .env("CONTROL_URL", "https://relay.example:9000")
             .env(
@@ -396,15 +398,6 @@ fn matchmaking_bearer_still_reaches_shared_ops_apis() {
             )
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
     );
-    let code = (0..100)
-        .find_map(|_| {
-            let result = super::support::enrollment(data.path()).map(|row| row.0);
-            if result.is_none() {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            result
-        })
-        .expect("enrollment code");
     let secret = "A".repeat(43);
     let (headers, _) = request_json(
         "POST",
@@ -427,4 +420,259 @@ fn matchmaking_bearer_still_reaches_shared_ops_apis() {
     );
     assert!(headers.starts_with("HTTP/1.1 200 "));
     assert_eq!(health["success"], true);
+}
+
+fn login_cookie(server: &RunningRelay) -> String {
+    let (headers, _) = login(server, "relayroot", "root-pass-1");
+    cookie_from(&headers)
+}
+
+#[test]
+fn admin_matchmaking_get_hides_secrets_and_view_cannot_patch() {
+    let data = tempdir().expect("create test state directory");
+    let server = RunningRelay::start(
+        relay(data.path())
+            .env("MATCHMAKING_AUTO_REGISTER", "false")
+            .env("CLIENT_HOST", "relay.example")
+            .env("CONTROL_URL", "https://relay.example:9000")
+            .env(
+                "MM_SERVERS_REGISTER_URL",
+                "https://matchmaking.example/api/internal/servers/register",
+            )
+            .env(
+                "MM_SERVERS_ONLINE_URL",
+                "https://matchmaking.example/api/internal/servers/online",
+            )
+            .env(
+                "MM_SERVERS_OFFLINE_URL",
+                "https://matchmaking.example/api/internal/servers/offline",
+            )
+            .env(
+                "MM_SERVERS_DEREGISTER_URL",
+                "https://matchmaking.example/api/internal/servers/deregister",
+            )
+            .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
+    );
+    let cookie = login_cookie(&server);
+    let (headers, body) = request_json(
+        "GET",
+        server.control,
+        "/admin/api/matchmaking",
+        "",
+        None,
+        Some(&cookie),
+        false,
+    );
+    assert!(headers.starts_with("HTTP/1.1 200 "));
+    assert_eq!(body["status"], "unregistered");
+    assert_eq!(body["registration_key_set"], true);
+    assert_eq!(body["MATCHMAKING_AUTO_REGISTER"], false);
+    assert!(body.get("MM_REGISTRATION_KEY").is_none());
+    assert!(body.get("MATCHMAKING_ENABLED").is_none());
+    assert!(body.get("CONTROL_URL").is_none());
+    assert!(body.get("verification_code").is_none());
+    assert!(body.get("server_secret").is_none());
+
+    let (headers, _) = request_json(
+        "PATCH",
+        server.control,
+        "/admin/api/matchmaking",
+        r#"{"CONTROL_URL":"https://other.example"}"#,
+        None,
+        Some(&cookie),
+        true,
+    );
+    assert!(headers.starts_with("HTTP/1.1 400 ") || headers.starts_with("HTTP/1.1 422 "));
+
+    let (headers, _) = request_json(
+        "POST",
+        server.control,
+        "/admin/api/register",
+        r#"{"username":"viewer1","password":"viewer-pass"}"#,
+        None,
+        None,
+        false,
+    );
+    assert!(headers.starts_with("HTTP/1.1 201 "));
+    let (headers, _) = request_json(
+        "POST",
+        server.control,
+        "/admin/api/accounts/viewer1/approve",
+        r#"{"permission":"view"}"#,
+        None,
+        Some(&cookie),
+        true,
+    );
+    assert!(headers.starts_with("HTTP/1.1 204 "));
+    let (headers, _) = login(&server, "viewer1", "viewer-pass");
+    let view_cookie = cookie_from(&headers);
+    let (headers, _) = request_json(
+        "PATCH",
+        server.control,
+        "/admin/api/matchmaking",
+        r#"{"MATCHMAKING_AUTO_REGISTER":true}"#,
+        None,
+        Some(&view_cookie),
+        true,
+    );
+    assert!(headers.starts_with("HTTP/1.1 403 "));
+}
+
+#[test]
+fn register_without_client_host_is_rejected() {
+    let data = tempdir().expect("create test state directory");
+    let server = RunningRelay::start(
+        relay(data.path())
+            .env("MATCHMAKING_AUTO_REGISTER", "false")
+            .env("CONTROL_URL", "https://relay.example:9000")
+            .env(
+                "MM_SERVERS_REGISTER_URL",
+                "https://matchmaking.example/api/internal/servers/register",
+            )
+            .env(
+                "MM_SERVERS_ONLINE_URL",
+                "https://matchmaking.example/api/internal/servers/online",
+            )
+            .env(
+                "MM_SERVERS_OFFLINE_URL",
+                "https://matchmaking.example/api/internal/servers/offline",
+            )
+            .env(
+                "MM_SERVERS_DEREGISTER_URL",
+                "https://matchmaking.example/api/internal/servers/deregister",
+            )
+            .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
+    );
+    let cookie = login_cookie(&server);
+    let (headers, _) = request_json(
+        "POST",
+        server.control,
+        "/admin/api/matchmaking/register",
+        "{}",
+        None,
+        Some(&cookie),
+        true,
+    );
+    assert!(headers.starts_with("HTTP/1.1 422 "));
+}
+
+#[test]
+fn pending_verify_allows_verify_and_rejects_accept() {
+    let data = tempdir().expect("create test state directory");
+    let code = "C".repeat(43);
+    seed_enrollment(data.path(), &code, None, true);
+    let server = RunningRelay::start(
+        relay(data.path())
+            .env("MATCHMAKING_AUTO_REGISTER", "false")
+            .env("CLIENT_HOST", "relay.example")
+            .env("CONTROL_URL", "https://relay.example:9000")
+            .env(
+                "MM_SERVERS_REGISTER_URL",
+                "https://matchmaking.example/api/internal/servers/register",
+            )
+            .env(
+                "MM_SERVERS_ONLINE_URL",
+                "https://matchmaking.example/api/internal/servers/online",
+            )
+            .env(
+                "MM_SERVERS_OFFLINE_URL",
+                "https://matchmaking.example/api/internal/servers/offline",
+            )
+            .env(
+                "MM_SERVERS_DEREGISTER_URL",
+                "https://matchmaking.example/api/internal/servers/deregister",
+            )
+            .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
+    );
+    assert_eq!(
+        server.get("/api/protocols")["data"]["matchmaking_enabled"],
+        false
+    );
+    let (headers, _) = request_json(
+        "POST",
+        server.control,
+        "/internal/rooms/accept",
+        "{}",
+        Some(&"A".repeat(43)),
+        None,
+        false,
+    );
+    assert!(headers.starts_with("HTTP/1.1 401 "));
+    let (headers, body) = request_json(
+        "GET",
+        server.control,
+        "/admin/api/matchmaking",
+        "",
+        None,
+        Some(&login_cookie(&server)),
+        false,
+    );
+    assert!(headers.starts_with("HTTP/1.1 200 "));
+    assert_eq!(body["status"], "pending_verify");
+}
+
+#[test]
+fn deregister_clears_local_enrollment_when_matchmaking_is_unreachable() {
+    let data = tempdir().expect("create test state directory");
+    let secret = "A".repeat(43);
+    seed_enrollment(data.path(), &"C".repeat(43), Some(&secret), true);
+    let server = RunningRelay::start(
+        relay(data.path())
+            .env("MATCHMAKING_AUTO_REGISTER", "true")
+            .env("CLIENT_HOST", "relay.example")
+            .env("CONTROL_URL", "https://relay.example:9000")
+            .env(
+                "MM_SERVERS_REGISTER_URL",
+                "https://matchmaking.example/api/internal/servers/register",
+            )
+            .env(
+                "MM_SERVERS_ONLINE_URL",
+                "https://matchmaking.example/api/internal/servers/online",
+            )
+            .env(
+                "MM_SERVERS_OFFLINE_URL",
+                "https://matchmaking.example/api/internal/servers/offline",
+            )
+            .env(
+                "MM_SERVERS_DEREGISTER_URL",
+                "https://matchmaking.example/api/internal/servers/deregister",
+            )
+            .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43)))
+            .env("REGISTER_RETRY_MAX", "0"),
+    );
+    let cookie = login_cookie(&server);
+    let (headers, body) = request_json(
+        "POST",
+        server.control,
+        "/admin/api/matchmaking/deregister",
+        "{}",
+        None,
+        Some(&cookie),
+        true,
+    );
+    assert!(headers.starts_with("HTTP/1.1 200 "));
+    assert_eq!(body["status"], "unregistered");
+    assert!(body["warning"].as_str().is_some());
+    let (headers, _) = request_json(
+        "POST",
+        server.control,
+        "/internal/rooms/accept",
+        "{}",
+        Some(&secret),
+        None,
+        false,
+    );
+    assert!(headers.starts_with("HTTP/1.1 404 "));
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let (headers, body) = request_json(
+        "GET",
+        server.control,
+        "/admin/api/matchmaking",
+        "",
+        None,
+        Some(&cookie),
+        false,
+    );
+    assert!(headers.starts_with("HTTP/1.1 200 "));
+    assert_eq!(body["status"], "unregistered");
 }

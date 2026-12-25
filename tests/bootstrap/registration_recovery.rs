@@ -162,7 +162,7 @@ async fn reregisters_after_matchmaking_rejects_stored_secret() {
 
     let _server = RunningRelay::start(
         relay(data.path())
-            .env("MATCHMAKING_ENABLED", "true")
+            .env("MATCHMAKING_AUTO_REGISTER", "true")
             .env("CLIENT_HOST", "127.0.0.1")
             .env("CLIENT_PORT", "7778")
             .env("CONTROL_URL", "https://relay-control.test")

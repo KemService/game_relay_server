@@ -13,6 +13,20 @@ const CONFIG_FIELDS = [
   ["AUTH_TIMEOUT_SEC", "number"],
 ];
 
+const MATCHMAKING_FIELDS = [
+  ["REGION", "REGION"],
+  ["MM_SERVERS_REGISTER_URL", "MM_SERVERS_REGISTER_URL"],
+  ["MM_SERVERS_ONLINE_URL", "MM_SERVERS_ONLINE_URL"],
+  ["MM_SERVERS_OFFLINE_URL", "MM_SERVERS_OFFLINE_URL"],
+  ["MM_SERVERS_DEREGISTER_URL", "MM_SERVERS_DEREGISTER_URL"],
+];
+
+const MATCHMAKING_STATUS = {
+  unregistered: "chưa đăng ký",
+  pending_verify: "đã đăng ký, chờ verify",
+  verified: "đã verify",
+};
+
 const page = location.pathname;
 
 function $(id) {
@@ -193,6 +207,12 @@ async function loadDashboard(session) {
   }
   renderHealth(health.data);
   renderConfig(config.data);
+  const matchmaking = await api("/admin/api/matchmaking");
+  if (!matchmaking.response.ok) {
+    showError("error", errorMessage(matchmaking.data, "Không tải được Matchmaking."));
+    return;
+  }
+  renderMatchmaking(matchmaking.data, session);
   const controls = $("controls");
   const edit = $("edit-config");
   if (canEdit(session)) {
@@ -223,6 +243,106 @@ async function loadDashboard(session) {
     controls.innerHTML = "";
     edit.classList.add("hidden");
   }
+}
+
+function renderMatchmaking(data, session) {
+  $("matchmaking").innerHTML = [
+    ["Trạng thái", MATCHMAKING_STATUS[data.status] || data.status],
+    ["MATCHMAKING_AUTO_REGISTER", data.MATCHMAKING_AUTO_REGISTER],
+    ["REGION", data.REGION || ""],
+    ["MM_SERVERS_REGISTER_URL", data.MM_SERVERS_REGISTER_URL || ""],
+    ["MM_SERVERS_ONLINE_URL", data.MM_SERVERS_ONLINE_URL || ""],
+    ["MM_SERVERS_OFFLINE_URL", data.MM_SERVERS_OFFLINE_URL || ""],
+    ["MM_SERVERS_DEREGISTER_URL", data.MM_SERVERS_DEREGISTER_URL || ""],
+    ["registration_key_set", data.registration_key_set],
+  ].map(([label, value]) =>
+    `<div class="row"><span class="muted">${label}</span><strong>${value ?? ""}</strong></div>`
+  ).join("");
+  const controls = $("matchmaking-controls");
+  controls.innerHTML = "";
+  if (!canEdit(session)) return;
+  const auto = document.createElement("label");
+  auto.innerHTML = `<input type="checkbox" id="auto-register" ${data.MATCHMAKING_AUTO_REGISTER ? "checked" : ""}> MATCHMAKING_AUTO_REGISTER`;
+  auto.querySelector("input").addEventListener("change", async (event) => {
+    const result = await api("/admin/api/matchmaking", {
+      method: "PATCH",
+      body: JSON.stringify({ MATCHMAKING_AUTO_REGISTER: event.target.checked }),
+    });
+    if (!result.response.ok) {
+      showError("error", errorMessage(result.data, "Không lưu được AUTO_REGISTER."));
+      event.target.checked = data.MATCHMAKING_AUTO_REGISTER;
+      return;
+    }
+    await loadDashboard(session);
+  });
+  controls.appendChild(auto);
+  const register = document.createElement("button");
+  register.type = "button";
+  register.textContent = "Đăng ký";
+  register.addEventListener("click", async () => {
+    const result = await api("/admin/api/matchmaking/register", { method: "POST", body: "{}" });
+    if (!result.response.ok) {
+      showError("error", errorMessage(result.data, "Đăng ký Matchmaking thất bại."));
+      return;
+    }
+    await loadDashboard(session);
+  });
+  controls.appendChild(register);
+  const deregister = document.createElement("button");
+  deregister.type = "button";
+  deregister.className = "danger";
+  deregister.textContent = "Hủy đăng ký";
+  deregister.addEventListener("click", async () => {
+    const result = await api("/admin/api/matchmaking/deregister", { method: "POST", body: "{}" });
+    if (!result.response.ok) {
+      showError("error", errorMessage(result.data, "Hủy đăng ký thất bại."));
+      return;
+    }
+    if (result.data && result.data.warning) {
+      showError("error", result.data.warning);
+    }
+    await loadDashboard(session);
+  });
+  controls.appendChild(deregister);
+  const edit = document.createElement("button");
+  edit.type = "button";
+  edit.className = "secondary";
+  edit.textContent = "Sửa kết nối";
+  edit.addEventListener("click", () => {
+    if (data.status !== "unregistered") {
+      showError("error", "Cần Hủy đăng ký trước khi sửa kết nối.");
+      return;
+    }
+    openMatchmakingModal(data, session);
+  });
+  controls.appendChild(edit);
+}
+
+function openMatchmakingModal(data, session) {
+  const form = $("matchmaking-form");
+  form.innerHTML = MATCHMAKING_FIELDS.map(([key, label]) =>
+    `<label for="mm-${key}">${label}</label><input id="mm-${key}" name="${key}" type="text" value="${data[key] || ""}">`
+  ).join("") + `<label for="mm-key">MM_REGISTRATION_KEY</label><input id="mm-key" name="MM_REGISTRATION_KEY" type="password" placeholder="Để trống để giữ key cũ" value="">`;
+  $("matchmaking-modal").classList.remove("hidden");
+  $("matchmaking-error").textContent = "";
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const patch = {};
+    for (const [key] of MATCHMAKING_FIELDS) {
+      patch[key] = form.elements[key].value;
+    }
+    patch.MM_REGISTRATION_KEY = form.elements.MM_REGISTRATION_KEY.value;
+    const result = await api("/admin/api/matchmaking", {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+    if (!result.response.ok) {
+      $("matchmaking-error").textContent = errorMessage(result.data, "Cấu hình kết nối không hợp lệ.");
+      return;
+    }
+    $("matchmaking-modal").classList.add("hidden");
+    await loadDashboard(session);
+  };
 }
 
 function openConfigModal(config, session) {
@@ -341,6 +461,10 @@ document.addEventListener("DOMContentLoaded", async () => {
   $("cancel-config")?.addEventListener("click", () => $("config-modal").classList.add("hidden"));
   $("config-modal")?.addEventListener("click", (event) => {
     if (event.target.id === "config-modal") $("config-modal").classList.add("hidden");
+  });
+  $("cancel-matchmaking")?.addEventListener("click", () => $("matchmaking-modal").classList.add("hidden"));
+  $("matchmaking-modal")?.addEventListener("click", (event) => {
+    if (event.target.id === "matchmaking-modal") $("matchmaking-modal").classList.add("hidden");
   });
   document.body.addEventListener("click", onAccountAction);
 

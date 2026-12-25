@@ -10,8 +10,8 @@ pub use lifecycle::Relay;
 
 use std::collections::HashMap;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use axum::{
@@ -39,11 +39,14 @@ struct PublicState {
     store: crate::config::ConfigStore,
     lifecycle: Mutex<lifecycle::Lifecycle>,
     sessions: tokio::sync::watch::Sender<()>,
-    admin_client: Option<reqwest::Client>,
+    admin_client: reqwest::Client,
     registered: std::sync::atomic::AtomicBool,
+    suppress_auto_register: AtomicBool,
+    matchmaking: RwLock<crate::config::MatchmakingSettings>,
     connections: Arc<Semaphore>,
     session: SessionLimits,
     auth_timeout_sec: AtomicU64,
+    admin_generation: Mutex<u64>,
     rooms: RoomManager,
     creates: Mutex<CreateWindow>,
     auth_limits: Mutex<HashMap<IpAddr, AuthWindow>>,
@@ -69,7 +72,7 @@ impl Relay {
             return Err("PEER_OUTBOUND_QUEUE_SIZE");
         }
         let connections = Arc::new(Semaphore::new(startup.max_connections));
-        let admin = config.store.admin();
+        let (admin_generation, admin) = config.store.admin_snapshot();
         let rooms = RoomManager::new(startup, admin).map_err(|_| "ROOM_INBOX_SIZE")?;
         let session = SessionLimits {
             max_packet_size: startup.max_packet_size_bytes,
@@ -81,11 +84,8 @@ impl Relay {
             rate_limit_kick_after: startup.rate_limit_kick_after,
             max_protocol_violations: startup.max_protocol_violations,
         };
-        let admin_client = startup
-            .matchmaking
-            .as_ref()
-            .map(crate::matchmaking::client)
-            .transpose()?;
+        let admin_client = crate::matchmaking::client(startup.matchmaking_ca_cert.as_deref())?;
+        let matchmaking = config.store.matchmaking_settings();
         rooms.set_draining(config.store.admission());
         Ok(Self(Arc::new(PublicState {
             startup: config.startup,
@@ -94,9 +94,12 @@ impl Relay {
             sessions: tokio::sync::watch::channel(()).0,
             admin_client,
             registered: std::sync::atomic::AtomicBool::new(false),
+            suppress_auto_register: AtomicBool::new(false),
+            matchmaking: RwLock::new(matchmaking),
             connections,
             session,
             auth_timeout_sec: AtomicU64::new(admin.auth_timeout_sec),
+            admin_generation: Mutex::new(admin_generation),
             rooms,
             creates: Mutex::new(CreateWindow {
                 started: Instant::now(),
@@ -134,7 +137,8 @@ async fn protocols(State(state): State<Arc<PublicState>>) -> Json<ApiResult<Disc
     let startup = &state.startup;
     Json(ApiResult::success(Some(Discovery {
         direct_rooms_enabled: state.admin().direct_rooms_enabled,
-        matchmaking_enabled: startup.matchmaking.is_some(),
+        matchmaking_enabled: state.store.matchmaking_status()
+            == crate::config::MatchmakingStatus::Verified,
         max_packet_size_bytes: startup.max_packet_size_bytes,
         protocols: [Protocol {
             name: "ws",
@@ -151,6 +155,33 @@ impl PublicState {
         self.store.admin()
     }
 
+    pub(crate) fn matchmaking_settings(&self) -> crate::config::MatchmakingSettings {
+        self.matchmaking
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn replace_matchmaking_settings(
+        &self,
+        settings: crate::config::MatchmakingSettings,
+    ) {
+        *self
+            .matchmaking
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = settings;
+    }
+
+    pub(super) fn runtime_matchmaking_config(
+        &self,
+    ) -> Result<crate::config::MatchmakingConfig, crate::config::ConfigError> {
+        crate::config::MatchmakingConfig::from_settings(
+            &self.matchmaking_settings(),
+            self.startup.matchmaking_ca_cert.clone(),
+            self.startup.register_retry_max,
+        )
+    }
+
     fn auth_timeout(&self) -> Duration {
         Duration::from_secs(self.auth_timeout_sec.load(Ordering::Relaxed))
     }
@@ -162,7 +193,16 @@ impl PublicState {
         }
     }
 
-    fn apply_admin_runtime(&self, admin: crate::config::AdminConfig) {
+    fn apply_admin_runtime(&self) {
+        let mut published = self
+            .admin_generation
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let (generation, admin) = self.store.admin_snapshot();
+        if generation < *published {
+            return;
+        }
+        *published = generation;
         self.rooms.apply_admin_limits(admin);
         self.auth_timeout_sec
             .store(admin.auth_timeout_sec, Ordering::Relaxed);

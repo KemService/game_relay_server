@@ -3,6 +3,7 @@ use std::{sync::Arc, time::Duration};
 use tokio::{task::JoinHandle, time::sleep};
 
 use crate::{
+    config::MatchmakingStatus,
     logging::{Level, Logger},
     matchmaking::{self, RegisterError},
     room::RoomError,
@@ -25,6 +26,13 @@ pub(super) enum Operation {
     Reset,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegisterMode {
+    Boot,
+    Manual,
+    Lifecycle,
+}
+
 impl Relay {
     pub fn start_registration(&self) {
         let mut lifecycle = self
@@ -33,7 +41,7 @@ impl Relay {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if lifecycle.registration.is_none() && !lifecycle.shutting_down {
-            lifecycle.registration = self.0.spawn_registration();
+            lifecycle.registration = self.0.spawn_registration(RegisterMode::Boot);
         }
     }
 
@@ -57,13 +65,17 @@ impl Relay {
             if let Some(task) = registration {
                 let _ = task.await;
             }
-            let (Some(client), Some(config)) = (&state.admin_client, &state.startup.matchmaking)
-            else {
+            if state.store.matchmaking_status() != MatchmakingStatus::Verified {
+                return;
+            }
+            let Ok(config) = state.runtime_matchmaking_config() else {
                 return;
             };
             let secret = state.store.server_secret();
             if let Some(secret) = secret
-                && matchmaking::offline(client, config, &secret).await.is_err()
+                && matchmaking::offline(&state.admin_client, &config, &secret)
+                    .await
+                    .is_err()
             {
                 Logger::new(state.startup.log_level)
                     .log(Level::Warn, "Matchmaking offline notification failed.");
@@ -85,11 +97,10 @@ impl PublicState {
                 .as_ref()
                 .is_none_or(|task| task.is_finished())
             {
-                // A failed registration can be retried by an explicit Start.
                 if self.registered() {
                     return Ok(());
                 }
-                lifecycle.registration = self.spawn_registration();
+                lifecycle.registration = self.spawn_registration(RegisterMode::Lifecycle);
             }
             return Ok(());
         }
@@ -109,7 +120,7 @@ impl PublicState {
         self.registered
             .store(false, std::sync::atomic::Ordering::Release);
         lifecycle.registration = if running {
-            self.spawn_registration()
+            self.spawn_registration(RegisterMode::Lifecycle)
         } else {
             None
         };
@@ -120,22 +131,58 @@ impl PublicState {
         self.registered.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    fn spawn_registration(self: &Arc<Self>) -> Option<JoinHandle<()>> {
-        self.admin_client.as_ref()?;
+    pub(super) fn spawn_registration(
+        self: &Arc<Self>,
+        mode: RegisterMode,
+    ) -> Option<JoinHandle<()>> {
         let state = Arc::clone(self);
         Some(tokio::spawn(async move {
-            let registered = state.register().await;
+            let registered = state.register(mode).await;
             state
                 .registered
                 .store(registered, std::sync::atomic::Ordering::Release);
         }))
     }
 
-    async fn register(&self) -> bool {
-        let (Some(client), Some(config)) = (&self.admin_client, &self.startup.matchmaking) else {
+    pub(crate) async fn register(&self, mode: RegisterMode) -> bool {
+        let logger = Logger::new(self.startup.log_level);
+        let status = self.store.matchmaking_status();
+        if status == MatchmakingStatus::PendingVerify {
+            return true;
+        }
+        if status == MatchmakingStatus::Unregistered {
+            let auto = self.matchmaking_settings().auto_register
+                && !self
+                    .suppress_auto_register
+                    .load(std::sync::atomic::Ordering::Acquire);
+            let allowed = match mode {
+                RegisterMode::Manual => true,
+                RegisterMode::Boot => auto,
+                RegisterMode::Lifecycle => false,
+            };
+            if !allowed {
+                return false;
+            }
+        }
+        if self.startup.client_host.is_none() {
+            if mode == RegisterMode::Manual {
+                logger.log(
+                    Level::Warn,
+                    "Matchmaking registration requires CLIENT_HOST.",
+                );
+            }
+            return false;
+        }
+        let Ok(config) = self.runtime_matchmaking_config() else {
+            if mode == RegisterMode::Manual {
+                logger.log(
+                    Level::Warn,
+                    "Matchmaking connection settings are incomplete.",
+                );
+            }
             return false;
         };
-        let logger = Logger::new(self.startup.log_level);
+        let client = &self.admin_client;
         let mut stopped = self.sessions.subscribe();
         for attempt in 0..=config.register_retry_max {
             if !self.rooms.is_running() {
@@ -143,7 +190,7 @@ impl PublicState {
             }
             let secret = self.store.server_secret();
             if let Some(secret) = secret {
-                match matchmaking::online(client, config, &secret).await {
+                match matchmaking::online(client, &config, &secret).await {
                     Ok(()) => {
                         logger.log(Level::Info, "Matchmaking startup request acknowledged.");
                         return true;
@@ -173,7 +220,6 @@ impl PublicState {
                 if self.store.server_secret().is_some() {
                     None
                 } else if self.store.enrollment_submitted() {
-                    // A previously accepted registration is waiting for Verify.
                     return true;
                 } else {
                     match self.store.prepare_enrollment().await {
@@ -189,7 +235,7 @@ impl PublicState {
             let Some(code) = code else {
                 continue;
             };
-            let result = matchmaking::register(client, config, &code).await;
+            let result = matchmaking::register(client, &config, &code).await;
             {
                 if self.store.server_secret().is_some() {
                     return true;
@@ -225,5 +271,28 @@ impl PublicState {
             "Matchmaking startup request failed. Check the Admin record.",
         );
         false
+    }
+
+    pub(crate) async fn deregister_matchmaking(&self) -> Result<bool, ()> {
+        let mut warning = false;
+        if let Some(secret) = self.store.server_secret() {
+            match self.runtime_matchmaking_config() {
+                Ok(config) => {
+                    if matchmaking::deregister(&self.admin_client, &config, &secret)
+                        .await
+                        .is_err()
+                    {
+                        warning = true;
+                    }
+                }
+                Err(_) => warning = true,
+            }
+        }
+        self.store.clear_enrollment().await.map_err(|_| ())?;
+        self.suppress_auto_register
+            .store(true, std::sync::atomic::Ordering::Release);
+        self.registered
+            .store(false, std::sync::atomic::Ordering::Release);
+        Ok(warning)
     }
 }

@@ -61,4 +61,13 @@ th, td { border-bottom: 1px solid var(--line); text-align: left; padding: 8px; }
 }
 .modal.hidden { display: none; }
 .modal .card { width: min(520px, 92vw); max-height: 90vh; overflow: auto; }
+#matchmaking-modal .card { width: min(640px, 92vw); }
+#matchmaking-form input { max-width: none; }
+#matchmaking-controls label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 8px 0 0;
+}
+#matchmaking-controls input[type="checkbox"] { width: auto; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }

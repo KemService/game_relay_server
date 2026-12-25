@@ -16,15 +16,14 @@ use subtle::ConstantTimeEq;
 use tokio::time::timeout;
 
 use crate::{
-    config::{AccountStatus, AdminConfig, AdminPermission, StoreError},
+    config::{AccountStatus, AdminConfig, AdminPermission, MatchmakingStatus, StoreError},
     room::{AcceptedMatch, MatchMember, RoomError},
 };
 
 use super::{PublicState, admin, lifecycle::Operation};
 
 pub(super) fn router(state: Arc<PublicState>) -> Router {
-    let matchmaking = state.startup.matchmaking.is_some();
-    let mut router = Router::new()
+    Router::new()
         .route("/internal/health", get(health))
         .route("/internal/config", get(get_config).patch(patch_config))
         .route("/internal/drain", post(drain))
@@ -34,24 +33,20 @@ pub(super) fn router(state: Arc<PublicState>) -> Router {
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             authorize,
-        ));
-    if matchmaking {
-        router = router
-            .route(
-                "/internal/rooms/accept",
-                post(accept)
-                    .layer(DefaultBodyLimit::max(1024 * 1024))
-                    .route_layer(middleware::from_fn_with_state(
-                        Arc::clone(&state),
-                        authorize_matchmaking,
-                    )),
-            )
-            .route(
-                "/api/internal/matchmaking/verify",
-                post(verify).layer(DefaultBodyLimit::max(512)),
-            );
-    }
-    router
+        ))
+        .route(
+            "/internal/rooms/accept",
+            post(accept)
+                .layer(DefaultBodyLimit::max(1024 * 1024))
+                .route_layer(middleware::from_fn_with_state(
+                    Arc::clone(&state),
+                    authorize_matchmaking,
+                )),
+        )
+        .route(
+            "/api/internal/matchmaking/verify",
+            post(verify).layer(DefaultBodyLimit::max(512)),
+        )
         .merge(admin::router(Arc::clone(&state)))
         .with_state(state)
 }
@@ -84,6 +79,12 @@ struct Envelope<T> {
 }
 
 async fn accept(State(state): State<Arc<PublicState>>, request: Request) -> Response {
+    if state.store.matchmaking_status() == MatchmakingStatus::Unregistered {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if state.store.matchmaking_status() != MatchmakingStatus::Verified {
+        return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");
+    }
     let startup = &state.startup;
     let Some(client_host) = &startup.client_host else {
         return error(
@@ -193,11 +194,19 @@ async fn authorize_matchmaking(
     request: Request,
     next: Next,
 ) -> Response {
-    let secret = state.store.server_secret();
-    if authorized(request.headers(), secret.as_deref()) {
-        next.run(request).await
-    } else {
-        error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized")
+    match state.store.matchmaking_status() {
+        MatchmakingStatus::Unregistered => StatusCode::NOT_FOUND.into_response(),
+        MatchmakingStatus::PendingVerify => {
+            error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized")
+        }
+        MatchmakingStatus::Verified => {
+            let secret = state.store.server_secret();
+            if authorized(request.headers(), secret.as_deref()) {
+                next.run(request).await
+            } else {
+                error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized")
+            }
+        }
     }
 }
 
@@ -266,7 +275,7 @@ async fn patch_config(State(state): State<Arc<PublicState>>, request: Request) -
     };
     match state.store.patch_admin(&body).await {
         Ok(config) => {
-            state.apply_admin_runtime(config);
+            state.apply_admin_runtime();
             Json(ConfigResponse { config }).into_response()
         }
         Err(StoreError::InvalidPatch) => invalid(),
@@ -290,6 +299,9 @@ struct Verification {
 }
 
 async fn verify(State(state): State<Arc<PublicState>>, request: Request) -> Response {
+    if state.store.matchmaking_status() == MatchmakingStatus::Unregistered {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     let verification_code = state.store.verification_code();
     if !authorized(request.headers(), verification_code.as_deref()) {
         return error(StatusCode::UNAUTHORIZED, "UNAUTHORIZED", "Unauthorized");

@@ -11,8 +11,11 @@ use axum::{
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    AccountError, AccountStatus, AdminAccount, AdminPermission, AdminSession, SESSION_TTL_SECS,
+    AccountError, AccountStatus, AdminAccount, AdminPermission, AdminSession, MatchmakingStatus,
+    SESSION_TTL_SECS, connection_fields_changed, validate_matchmaking_patch,
 };
+
+use super::lifecycle::RegisterMode;
 
 use super::PublicState;
 
@@ -66,6 +69,18 @@ pub(super) fn router(state: Arc<PublicState>) -> Router<Arc<PublicState>> {
         .route("/admin/api/accounts/{username}/disable", post(disable))
         .route("/admin/api/accounts/{username}/enable", post(enable))
         .route("/admin/api/accounts/{username}", delete(remove_account))
+        .route(
+            "/admin/api/matchmaking",
+            get(get_matchmaking).patch(patch_matchmaking),
+        )
+        .route(
+            "/admin/api/matchmaking/register",
+            post(register_matchmaking).layer(DefaultBodyLimit::max(64)),
+        )
+        .route(
+            "/admin/api/matchmaking/deregister",
+            post(deregister_matchmaking).layer(DefaultBodyLimit::max(64)),
+        )
         .with_state(state)
 }
 
@@ -360,6 +375,208 @@ async fn remove_account(
     match state.store.delete_account(&username).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => account_error(error),
+    }
+}
+
+#[derive(Serialize)]
+struct MatchmakingResponse {
+    #[serde(rename = "MATCHMAKING_AUTO_REGISTER")]
+    auto_register: bool,
+    #[serde(rename = "REGION")]
+    region: Option<String>,
+    #[serde(rename = "MM_SERVERS_REGISTER_URL")]
+    servers_register_url: Option<String>,
+    #[serde(rename = "MM_SERVERS_ONLINE_URL")]
+    servers_online_url: Option<String>,
+    #[serde(rename = "MM_SERVERS_OFFLINE_URL")]
+    servers_offline_url: Option<String>,
+    #[serde(rename = "MM_SERVERS_DEREGISTER_URL")]
+    servers_deregister_url: Option<String>,
+    registration_key_set: bool,
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<&'static str>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MatchmakingPatch {
+    #[serde(rename = "MATCHMAKING_AUTO_REGISTER")]
+    auto_register: Option<bool>,
+    #[serde(rename = "REGION")]
+    region: Option<String>,
+    #[serde(rename = "MM_SERVERS_REGISTER_URL")]
+    servers_register_url: Option<String>,
+    #[serde(rename = "MM_SERVERS_ONLINE_URL")]
+    servers_online_url: Option<String>,
+    #[serde(rename = "MM_SERVERS_OFFLINE_URL")]
+    servers_offline_url: Option<String>,
+    #[serde(rename = "MM_SERVERS_DEREGISTER_URL")]
+    servers_deregister_url: Option<String>,
+    #[serde(rename = "MM_REGISTRATION_KEY")]
+    registration_key: Option<String>,
+}
+
+fn matchmaking_response(state: &PublicState, warning: Option<&'static str>) -> MatchmakingResponse {
+    let settings = state.matchmaking_settings();
+    let registration_key_set = settings.registration_key_set();
+    MatchmakingResponse {
+        auto_register: settings.auto_register,
+        region: settings.region,
+        servers_register_url: settings.servers_register_url,
+        servers_online_url: settings.servers_online_url,
+        servers_offline_url: settings.servers_offline_url,
+        servers_deregister_url: settings.servers_deregister_url,
+        registration_key_set,
+        status: state.store.matchmaking_status().as_str(),
+        warning,
+    }
+}
+
+async fn get_matchmaking(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_active(&state, &headers).await {
+        return response;
+    }
+    Json(matchmaking_response(&state, None)).into_response()
+}
+
+async fn patch_matchmaking(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    Json(body): Json<MatchmakingPatch>,
+) -> Response {
+    if let Err(response) = require_edit_mut(&state, &headers).await {
+        return response;
+    }
+    let current = state.matchmaking_settings();
+    let next = match validate_matchmaking_patch(
+        &current,
+        body.auto_register,
+        body.region.map(Some),
+        body.servers_register_url,
+        body.servers_online_url,
+        body.servers_offline_url,
+        body.servers_deregister_url,
+        body.registration_key,
+    ) {
+        Ok(next) => next,
+        Err(_) => {
+            return api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "INVALID_REQUEST",
+                "Invalid configuration",
+            );
+        }
+    };
+    if connection_fields_changed(&current, &next)
+        && state.store.matchmaking_status() != MatchmakingStatus::Unregistered
+    {
+        return api_error(
+            StatusCode::CONFLICT,
+            "CONFLICT",
+            "Deregister before changing Matchmaking connection settings",
+        );
+    }
+    let saved = match state.store.save_matchmaking_settings(next).await {
+        Ok(saved) => saved,
+        Err(_) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "Internal error",
+            );
+        }
+    };
+    let became_auto = !current.auto_register && saved.auto_register;
+    state.replace_matchmaking_settings(saved);
+    if became_auto && state.store.matchmaking_status() == MatchmakingStatus::Unregistered {
+        state
+            .suppress_auto_register
+            .store(false, std::sync::atomic::Ordering::Release);
+        let _ = state.register(RegisterMode::Boot).await;
+    }
+    Json(matchmaking_response(&state, None)).into_response()
+}
+
+async fn register_matchmaking(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = require_edit_mut(&state, &headers).await {
+        return response;
+    }
+    if matches!(
+        state.store.matchmaking_status(),
+        MatchmakingStatus::PendingVerify | MatchmakingStatus::Verified
+    ) {
+        return Json(matchmaking_response(&state, None)).into_response();
+    }
+    if state.startup.client_host.is_none() || !state.matchmaking_settings().connection_ready() {
+        return api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "INVALID_REQUEST",
+            "CLIENT_HOST and Matchmaking connection settings are required",
+        );
+    }
+    state
+        .suppress_auto_register
+        .store(false, std::sync::atomic::Ordering::Release);
+    if !state.register(RegisterMode::Manual).await {
+        return api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "SERVICE_UNAVAILABLE",
+            "Matchmaking registration failed",
+        );
+    }
+    Json(matchmaking_response(&state, None)).into_response()
+}
+
+async fn deregister_matchmaking(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(response) = require_edit_mut(&state, &headers).await {
+        return response;
+    }
+    match state.deregister_matchmaking().await {
+        Ok(true) => Json(matchmaking_response(
+            &state,
+            Some("Matchmaking deregister failed; local enrollment was cleared"),
+        ))
+        .into_response(),
+        Ok(false) => Json(matchmaking_response(&state, None)).into_response(),
+        Err(()) => api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL_ERROR",
+            "Internal error",
+        ),
+    }
+}
+
+async fn require_active(
+    state: &PublicState,
+    headers: &HeaderMap,
+) -> Result<AdminSession, Response> {
+    let session = require_session(state, headers).await?;
+    if session.status == AccountStatus::Active || session.is_root {
+        Ok(session)
+    } else {
+        Err(api_error(StatusCode::FORBIDDEN, "FORBIDDEN", "Forbidden"))
+    }
+}
+
+async fn require_edit_mut(
+    state: &PublicState,
+    headers: &HeaderMap,
+) -> Result<AdminSession, Response> {
+    if !same_origin(headers) {
+        return Err(api_error(StatusCode::FORBIDDEN, "FORBIDDEN", "Forbidden"));
+    }
+    let session = require_active(state, headers).await?;
+    if session.is_root || session.permission == Some(AdminPermission::Edit) {
+        Ok(session)
+    } else {
+        Err(api_error(StatusCode::FORBIDDEN, "FORBIDDEN", "Forbidden"))
     }
 }
 

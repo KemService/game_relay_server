@@ -6,18 +6,20 @@ use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use url::Url;
 
+use std::path::Path;
+
 use crate::config::MatchmakingConfig;
 
-pub(crate) fn client(config: &MatchmakingConfig) -> Result<Client, &'static str> {
+pub(crate) fn client(ca_cert: Option<&Path>) -> Result<Client, &'static str> {
     let mut builder = Client::builder()
         .timeout(Duration::from_secs(5))
         .redirect(reqwest::redirect::Policy::none());
-    if let Some(path) = &config.ca_cert {
+    if let Some(path) = ca_cert {
         let file = std::fs::read(path).map_err(|_| "MM_CA_CERT_PATH")?;
         let cert = reqwest::Certificate::from_pem(&file).map_err(|_| "MM_CA_CERT_PATH")?;
         builder = builder.add_root_certificate(cert);
     }
-    builder.build().map_err(|_| "MM_SERVERS_REGISTER_URL")
+    builder.build().map_err(|_| "MM_CA_CERT_PATH")
 }
 
 pub(crate) enum RegisterError {
@@ -86,6 +88,21 @@ pub(crate) async fn offline(
     post_server_credential(
         client,
         &config.servers_offline_url,
+        secret,
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await
+}
+
+pub(crate) async fn deregister(
+    client: &Client,
+    config: &MatchmakingConfig,
+    secret: &str,
+) -> Result<(), RegisterError> {
+    post_server_credential(
+        client,
+        &config.servers_deregister_url,
         secret,
         None,
         StatusCode::NO_CONTENT,

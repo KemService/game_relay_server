@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use subtle::ConstantTimeEq;
 use tokio::sync::{mpsc, oneshot};
 
-use super::AdminConfig;
+use super::{AdminConfig, MatchmakingSettings};
 
 mod accounts;
 
@@ -23,7 +23,7 @@ const DB_FILE: &str = "relay.sqlite";
 const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 const WRITE_QUEUE: usize = 64;
 const READ_POOL: usize = 4;
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError {
@@ -31,6 +31,7 @@ pub enum StoreError {
     UnknownAdminKey,
     InvalidAdminValue,
     InvalidEnrollment,
+    InvalidMatchmakingSettings,
     SecretAlreadySet,
     ReadFailed,
     WriteFailed,
@@ -49,6 +50,7 @@ impl fmt::Display for StoreError {
                 "Admin configuration contains a value outside its allowed range."
             }
             Self::InvalidEnrollment => "Invalid Matchmaking enrollment state.",
+            Self::InvalidMatchmakingSettings => "Invalid Matchmaking connection settings.",
             Self::SecretAlreadySet => "Matchmaking credential already assigned.",
             Self::ReadFailed => "Could not read Relay state from DATA_DIR.",
             Self::WriteFailed => "Could not save Relay state to DATA_DIR.",
@@ -72,11 +74,30 @@ struct Enrollment {
     submitted: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MatchmakingStatus {
+    Unregistered,
+    PendingVerify,
+    Verified,
+}
+
+impl MatchmakingStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unregistered => "unregistered",
+            Self::PendingVerify => "pending_verify",
+            Self::Verified => "verified",
+        }
+    }
+}
+
 struct Cache {
     admin: AdminConfig,
     overrides: Map<String, Value>,
+    generation: u64,
     admission_paused: bool,
     enrollment: Enrollment,
+    matchmaking: MatchmakingSettings,
 }
 
 struct ReadPool {
@@ -115,12 +136,36 @@ impl ConfigStore {
                 .any(|key| !overrides.contains_key(*key)))
     }
 
-    pub async fn open(data_dir: impl AsRef<Path>, seed: AdminConfig) -> Result<Self, StoreError> {
+    pub(super) fn needs_matchmaking_seed(data_dir: &Path) -> Result<bool, StoreError> {
+        let db_path = data_dir.join(DB_FILE);
+        if !db_path.exists() {
+            return Ok(true);
+        }
+        let connection = open_connection(&db_path, true)?;
+        let exists = connection
+            .query_row(
+                "SELECT 1 FROM matchmaking_settings WHERE id = 1",
+                [],
+                |_| Ok(()),
+            )
+            .optional();
+        match exists {
+            Ok(row) => Ok(row.is_none()),
+            Err(_) => Ok(true),
+        }
+    }
+
+    pub async fn open(
+        data_dir: impl AsRef<Path>,
+        seed: AdminConfig,
+        matchmaking: MatchmakingSettings,
+    ) -> Result<Self, StoreError> {
         let data_dir = data_dir.as_ref().to_owned();
         seed.validate().map_err(|_| StoreError::InvalidAdminValue)?;
-        let (store, cache) = tokio::task::spawn_blocking(move || open_sync(&data_dir, seed))
-            .await
-            .map_err(|_| StoreError::ReadFailed)??;
+        let (store, cache) =
+            tokio::task::spawn_blocking(move || open_sync(&data_dir, seed, matchmaking))
+                .await
+                .map_err(|_| StoreError::ReadFailed)??;
         *store
             .inner
             .cache
@@ -176,6 +221,43 @@ impl ConfigStore {
 
     pub(crate) fn enrollment_submitted(&self) -> bool {
         self.cache().enrollment.submitted
+    }
+
+    pub fn matchmaking_settings(&self) -> MatchmakingSettings {
+        self.cache().matchmaking.clone()
+    }
+
+    pub fn matchmaking_status(&self) -> MatchmakingStatus {
+        if self.server_secret().is_some() {
+            MatchmakingStatus::Verified
+        } else if self.enrollment_submitted() {
+            MatchmakingStatus::PendingVerify
+        } else {
+            MatchmakingStatus::Unregistered
+        }
+    }
+
+    pub async fn save_matchmaking_settings(
+        &self,
+        settings: MatchmakingSettings,
+    ) -> Result<MatchmakingSettings, StoreError> {
+        let saved = settings.clone();
+        self.write(move |connection| persist_matchmaking_settings(connection, &saved))
+            .await?;
+        self.cache_mut().matchmaking = settings.clone();
+        Ok(settings)
+    }
+
+    pub(crate) async fn clear_enrollment(&self) -> Result<(), StoreError> {
+        self.write(|connection| {
+            connection
+                .execute("DELETE FROM enrollment WHERE id = 1", [])
+                .map_err(|_| StoreError::WriteFailed)?;
+            Ok(())
+        })
+        .await?;
+        self.cache_mut().enrollment = Enrollment::default();
+        Ok(())
     }
 
     pub(crate) async fn mark_enrollment_submitted(&self) -> Result<(), StoreError> {
@@ -250,33 +332,42 @@ impl ConfigStore {
         self.cache().admin
     }
 
+    pub(crate) fn admin_snapshot(&self) -> (u64, AdminConfig) {
+        let cache = self.cache();
+        (cache.generation, cache.admin)
+    }
+
     /// Writers serialize on the database thread so each update validates and
-    /// commits against the latest configuration in SQLite.
+    /// commits against the latest configuration in SQLite. The RAM cache is
+    /// published on that same thread, so a later commit cannot be overwritten
+    /// by an older snapshot.
     pub async fn patch_admin(&self, json: &[u8]) -> Result<AdminConfig, StoreError> {
         let patch = parse_patch(json)?;
         if patch.is_empty() {
             return Ok(self.admin());
         }
-        let (admin, overrides) = self
-            .write(move |connection| {
-                let transaction = connection
-                    .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-                    .map_err(|_| StoreError::WriteFailed)?;
-                let mut overrides = load_overrides(&transaction)?;
-                let current = admin_from_overrides(&overrides)?;
-                let admin = apply(current, &patch)?;
-                overrides.extend(patch);
-                persist_overrides(&transaction, &overrides)?;
-                transaction.commit().map_err(|_| StoreError::WriteFailed)?;
-                Ok((admin, overrides))
-            })
-            .await?;
-        {
-            let mut cache = self.cache_mut();
+        let inner = Arc::clone(&self.inner);
+        self.write(move |connection| {
+            let transaction = connection
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+                .map_err(|_| StoreError::WriteFailed)?;
+            let mut overrides = load_overrides(&transaction)?;
+            let current = admin_from_overrides(&overrides)?;
+            let admin = apply(current, &patch)?;
+            overrides.extend(patch);
+            persist_overrides(&transaction, &overrides)?;
+            transaction.commit().map_err(|_| StoreError::WriteFailed)?;
+            let mut cache = inner
+                .cache
+                .write()
+                .unwrap_or_else(|error| error.into_inner());
+            cache.generation = cache.generation.saturating_add(1);
             cache.admin = admin;
             cache.overrides = overrides;
-        }
-        Ok(admin)
+            Ok(admin)
+        })
+        .await?;
+        Ok(self.admin())
     }
 
     pub async fn has_root(&self) -> Result<bool, StoreError> {
@@ -394,13 +485,19 @@ impl ReadPool {
     }
 }
 
-fn open_sync(data_dir: &Path, seed: AdminConfig) -> Result<(ConfigStore, Cache), StoreError> {
+fn open_sync(
+    data_dir: &Path,
+    seed: AdminConfig,
+    matchmaking: MatchmakingSettings,
+) -> Result<(ConfigStore, Cache), StoreError> {
     std::fs::create_dir_all(data_dir).map_err(|_| StoreError::WriteFailed)?;
     let db_path = data_dir.join(DB_FILE);
     let mut writer = open_connection(&db_path, false)?;
     migrate(&mut writer)?;
     persist_seed_or_backfill(&mut writer, seed)?;
-    let cache = load_cache(&writer)?;
+    persist_matchmaking_seed_or_backfill(&mut writer, &matchmaking)?;
+    let mut cache = load_cache(&writer)?;
+    cache.matchmaking.control_url = matchmaking.control_url;
     let mut reads = Vec::with_capacity(READ_POOL);
     for _ in 0..READ_POOL {
         reads.push(Mutex::new(open_connection(&db_path, true)?));
@@ -425,8 +522,10 @@ fn open_sync(data_dir: &Path, seed: AdminConfig) -> Result<(ConfigStore, Cache),
                 cache: RwLock::new(Cache {
                     admin: seed,
                     overrides: Map::new(),
+                    generation: 0,
                     admission_paused: false,
                     enrollment: Enrollment::default(),
+                    matchmaking: MatchmakingSettings::default(),
                 }),
                 _writer: Mutex::new(Some(handle)),
             }),
@@ -506,6 +605,17 @@ fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
                 username TEXT NOT NULL,
                 expires_at INTEGER NOT NULL,
                 FOREIGN KEY (username) REFERENCES admin_accounts(username) ON DELETE CASCADE
+             );
+             CREATE TABLE IF NOT EXISTS matchmaking_settings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                auto_register INTEGER NOT NULL,
+                region TEXT,
+                control_url TEXT,
+                servers_register_url TEXT,
+                servers_online_url TEXT,
+                servers_offline_url TEXT,
+                servers_deregister_url TEXT,
+                registration_key TEXT
              );",
         )
         .map_err(|_| StoreError::WriteFailed)?;
@@ -600,12 +710,95 @@ fn load_cache(connection: &Connection) -> Result<Cache, StoreError> {
     {
         return Err(StoreError::InvalidEnrollment);
     }
+    let matchmaking = load_matchmaking_settings(connection)?;
     Ok(Cache {
         admin,
         overrides,
+        generation: 1,
         admission_paused,
         enrollment,
+        matchmaking,
     })
+}
+
+fn persist_matchmaking_seed_or_backfill(
+    connection: &mut Connection,
+    seed: &MatchmakingSettings,
+) -> Result<(), StoreError> {
+    let existing = connection
+        .query_row(
+            "SELECT 1 FROM matchmaking_settings WHERE id = 1",
+            [],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|_| StoreError::ReadFailed)?;
+    if existing.is_none() {
+        persist_matchmaking_settings(connection, seed)?;
+    }
+    Ok(())
+}
+
+fn persist_matchmaking_settings(
+    connection: &Connection,
+    settings: &MatchmakingSettings,
+) -> Result<(), StoreError> {
+    connection
+        .execute(
+            "INSERT INTO matchmaking_settings (
+                id, auto_register, region, control_url, servers_register_url,
+                servers_online_url, servers_offline_url, servers_deregister_url, registration_key
+             ) VALUES (1, ?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+                auto_register = excluded.auto_register,
+                region = excluded.region,
+                control_url = NULL,
+                servers_register_url = excluded.servers_register_url,
+                servers_online_url = excluded.servers_online_url,
+                servers_offline_url = excluded.servers_offline_url,
+                servers_deregister_url = excluded.servers_deregister_url,
+                registration_key = excluded.registration_key",
+            params![
+                settings.auto_register as i64,
+                settings.region,
+                settings.servers_register_url,
+                settings.servers_online_url,
+                settings.servers_offline_url,
+                settings.servers_deregister_url,
+                settings.registration_key
+            ],
+        )
+        .map_err(|_| StoreError::WriteFailed)?;
+    Ok(())
+}
+
+fn load_matchmaking_settings(connection: &Connection) -> Result<MatchmakingSettings, StoreError> {
+    connection
+        .query_row(
+            "SELECT auto_register, region, servers_register_url, servers_online_url,
+                    servers_offline_url, servers_deregister_url, registration_key
+             FROM matchmaking_settings WHERE id = 1",
+            [],
+            |row| {
+                Ok(MatchmakingSettings {
+                    auto_register: row.get::<_, i64>(0)? != 0,
+                    region: empty_to_none(row.get(1)?),
+                    control_url: None,
+                    servers_register_url: empty_to_none(row.get(2)?),
+                    servers_online_url: empty_to_none(row.get(3)?),
+                    servers_offline_url: empty_to_none(row.get(4)?),
+                    servers_deregister_url: empty_to_none(row.get(5)?),
+                    registration_key: empty_to_none(row.get(6)?),
+                })
+            },
+        )
+        .optional()
+        .map_err(|_| StoreError::ReadFailed)?
+        .ok_or(StoreError::ReadFailed)
+}
+
+fn empty_to_none(value: Option<String>) -> Option<String> {
+    value.filter(|item| !item.is_empty())
 }
 
 fn load_overrides(connection: &Connection) -> Result<Map<String, Value>, StoreError> {
@@ -754,9 +947,13 @@ mod tests {
     #[tokio::test]
     async fn abandon_runtime_credentials_clears_secret_and_submitted() {
         let directory = tempfile::tempdir().expect("create test state directory");
-        let store = ConfigStore::open(directory.path(), AdminConfig::default())
-            .await
-            .expect("open store");
+        let store = ConfigStore::open(
+            directory.path(),
+            AdminConfig::default(),
+            MatchmakingSettings::default(),
+        )
+        .await
+        .expect("open store");
         let code = store
             .prepare_enrollment()
             .await
@@ -778,9 +975,13 @@ mod tests {
         assert_eq!(store.verification_code().as_deref(), Some(code.as_str()));
 
         drop(store);
-        let reopened = ConfigStore::open(directory.path(), AdminConfig::default())
-            .await
-            .expect("reopen store");
+        let reopened = ConfigStore::open(
+            directory.path(),
+            AdminConfig::default(),
+            MatchmakingSettings::default(),
+        )
+        .await
+        .expect("reopen store");
         assert!(reopened.server_secret().is_none());
         assert!(!reopened.enrollment_submitted());
         assert_eq!(reopened.verification_code().as_deref(), Some(code.as_str()));
@@ -789,9 +990,13 @@ mod tests {
     #[tokio::test]
     async fn abandon_runtime_credentials_without_secret_is_no_op() {
         let directory = tempfile::tempdir().expect("create test state directory");
-        let store = ConfigStore::open(directory.path(), AdminConfig::default())
-            .await
-            .expect("open store");
+        let store = ConfigStore::open(
+            directory.path(),
+            AdminConfig::default(),
+            MatchmakingSettings::default(),
+        )
+        .await
+        .expect("open store");
         let code = store
             .prepare_enrollment()
             .await

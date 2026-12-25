@@ -22,7 +22,8 @@ pub struct StartupConfig {
     pub max_connections: usize,
     pub client_host: Option<String>,
     pub client_port: u16,
-    pub matchmaking: Option<MatchmakingConfig>,
+    pub matchmaking_ca_cert: Option<PathBuf>,
+    pub register_retry_max: u32,
     pub master_join_timeout: Duration,
     pub master_disconnect_policy: MasterDisconnectPolicy,
     pub reconnect_grace: Duration,
@@ -52,11 +53,22 @@ pub struct MatchmakingConfig {
     pub servers_register_url: Url,
     pub servers_online_url: Url,
     pub servers_offline_url: Url,
-    #[allow(dead_code)]
     pub servers_deregister_url: Url,
     pub registration_key: String,
     pub ca_cert: Option<PathBuf>,
     pub register_retry_max: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MatchmakingSettings {
+    pub auto_register: bool,
+    pub region: Option<String>,
+    pub control_url: Option<String>,
+    pub servers_register_url: Option<String>,
+    pub servers_online_url: Option<String>,
+    pub servers_offline_url: Option<String>,
+    pub servers_deregister_url: Option<String>,
+    pub registration_key: Option<String>,
 }
 
 impl StartupConfig {
@@ -79,14 +91,8 @@ impl StartupConfig {
         }) {
             return Err(ConfigError::Invalid("CLIENT_HOST"));
         }
-        let matchmaking = if parsed("MATCHMAKING_ENABLED", false)? {
-            if client_host.is_none() {
-                return Err(ConfigError::Missing("CLIENT_HOST"));
-            }
-            Some(MatchmakingConfig::from_env()?)
-        } else {
-            None
-        };
+        let matchmaking_ca_cert = optional("MM_CA_CERT_PATH")?.map(PathBuf::from);
+        let register_retry_max = parsed("REGISTER_RETRY_MAX", 3)?;
 
         let max_packet_size_bytes = parsed("MAX_PACKET_SIZE_BYTES", 65536)?;
         if max_packet_size_bytes < 3 {
@@ -116,7 +122,8 @@ impl StartupConfig {
             max_connections: nonzero("MAX_CONNECTIONS", 5000)?,
             client_host,
             client_port: nonzero("CLIENT_PORT", 7778)?,
-            matchmaking,
+            matchmaking_ca_cert,
+            register_retry_max,
             master_join_timeout: timeout("MASTER_JOIN_TIMEOUT_SEC", 10)?,
             master_disconnect_policy,
             reconnect_grace: timeout("RECONNECT_GRACE_SEC", 15)?,
@@ -133,41 +140,192 @@ impl StartupConfig {
     }
 }
 
+impl MatchmakingSettings {
+    pub(super) fn from_env() -> Result<Self, ConfigError> {
+        let auto_register = match optional("MATCHMAKING_AUTO_REGISTER")? {
+            Some(_) => parsed("MATCHMAKING_AUTO_REGISTER", true)?,
+            None => match optional("MATCHMAKING_ENABLED")? {
+                Some(_) => parsed("MATCHMAKING_ENABLED", true)?,
+                None => true,
+            },
+        };
+        let settings = Self {
+            auto_register,
+            region: optional_limited("REGION", 255)?,
+            control_url: Self::control_url_from_env()?,
+            servers_register_url: optional_https(
+                "MM_SERVERS_REGISTER_URL",
+                Some("/api/internal/servers/register"),
+            )?,
+            servers_online_url: optional_https(
+                "MM_SERVERS_ONLINE_URL",
+                Some("/api/internal/servers/online"),
+            )?,
+            servers_offline_url: optional_https(
+                "MM_SERVERS_OFFLINE_URL",
+                Some("/api/internal/servers/offline"),
+            )?,
+            servers_deregister_url: optional_https(
+                "MM_SERVERS_DEREGISTER_URL",
+                Some("/api/internal/servers/deregister"),
+            )?,
+            registration_key: optional_registration_key("MM_REGISTRATION_KEY")?,
+        };
+        Ok(settings)
+    }
+
+    pub fn connection_ready(&self) -> bool {
+        self.control_url.is_some()
+            && self.servers_register_url.is_some()
+            && self.servers_online_url.is_some()
+            && self.servers_offline_url.is_some()
+            && self.servers_deregister_url.is_some()
+            && self.registration_key.is_some()
+    }
+
+    pub fn registration_key_set(&self) -> bool {
+        self.registration_key
+            .as_deref()
+            .is_some_and(|key| !key.is_empty())
+    }
+
+    pub(super) fn control_url_from_env() -> Result<Option<String>, ConfigError> {
+        optional_https("CONTROL_URL", None)
+    }
+}
+
 impl MatchmakingConfig {
-    fn from_env() -> Result<Self, ConfigError> {
-        let registration_key = required("MM_REGISTRATION_KEY")?;
-        if !registration_key.strip_prefix("mm_reg_").is_some_and(|key| {
-            key.len() == 43
-                && key
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        }) {
+    pub fn from_settings(
+        settings: &MatchmakingSettings,
+        ca_cert: Option<PathBuf>,
+        register_retry_max: u32,
+    ) -> Result<Self, ConfigError> {
+        let registration_key = settings
+            .registration_key
+            .clone()
+            .ok_or(ConfigError::Missing("MM_REGISTRATION_KEY"))?;
+        if !valid_registration_key(&registration_key) {
             return Err(ConfigError::Invalid("MM_REGISTRATION_KEY"));
         }
         Ok(Self {
-            region: optional("REGION")?,
-            control_url: https_url("CONTROL_URL", &required("CONTROL_URL")?)?,
-            servers_register_url: https_endpoint(
+            region: settings.region.clone(),
+            control_url: https_url(
+                "CONTROL_URL",
+                settings
+                    .control_url
+                    .as_deref()
+                    .ok_or(ConfigError::Missing("CONTROL_URL"))?,
+            )?,
+            servers_register_url: https_endpoint_value(
                 "MM_SERVERS_REGISTER_URL",
+                settings
+                    .servers_register_url
+                    .as_deref()
+                    .ok_or(ConfigError::Missing("MM_SERVERS_REGISTER_URL"))?,
                 "/api/internal/servers/register",
             )?,
-            servers_online_url: https_endpoint(
+            servers_online_url: https_endpoint_value(
                 "MM_SERVERS_ONLINE_URL",
+                settings
+                    .servers_online_url
+                    .as_deref()
+                    .ok_or(ConfigError::Missing("MM_SERVERS_ONLINE_URL"))?,
                 "/api/internal/servers/online",
             )?,
-            servers_offline_url: https_endpoint(
+            servers_offline_url: https_endpoint_value(
                 "MM_SERVERS_OFFLINE_URL",
+                settings
+                    .servers_offline_url
+                    .as_deref()
+                    .ok_or(ConfigError::Missing("MM_SERVERS_OFFLINE_URL"))?,
                 "/api/internal/servers/offline",
             )?,
-            servers_deregister_url: https_endpoint(
+            servers_deregister_url: https_endpoint_value(
                 "MM_SERVERS_DEREGISTER_URL",
+                settings
+                    .servers_deregister_url
+                    .as_deref()
+                    .ok_or(ConfigError::Missing("MM_SERVERS_DEREGISTER_URL"))?,
                 "/api/internal/servers/deregister",
             )?,
             registration_key,
-            ca_cert: optional("MM_CA_CERT_PATH")?.map(PathBuf::from),
-            register_retry_max: parsed("REGISTER_RETRY_MAX", 30)?,
+            ca_cert,
+            register_retry_max,
         })
     }
+}
+
+pub fn validate_matchmaking_patch(
+    current: &MatchmakingSettings,
+    auto_register: Option<bool>,
+    region: Option<Option<String>>,
+    servers_register_url: Option<String>,
+    servers_online_url: Option<String>,
+    servers_offline_url: Option<String>,
+    servers_deregister_url: Option<String>,
+    registration_key: Option<String>,
+) -> Result<MatchmakingSettings, ConfigError> {
+    let mut next = current.clone();
+    if let Some(auto_register) = auto_register {
+        next.auto_register = auto_register;
+    }
+    if let Some(region) = region {
+        next.region = match region {
+            Some(value) if value.trim().is_empty() => None,
+            Some(value) if value.len() > 255 => return Err(ConfigError::Invalid("REGION")),
+            other => other,
+        };
+    }
+    if let Some(value) = servers_register_url {
+        next.servers_register_url = optional_https_value(
+            "MM_SERVERS_REGISTER_URL",
+            &value,
+            Some("/api/internal/servers/register"),
+        )?;
+    }
+    if let Some(value) = servers_online_url {
+        next.servers_online_url = optional_https_value(
+            "MM_SERVERS_ONLINE_URL",
+            &value,
+            Some("/api/internal/servers/online"),
+        )?;
+    }
+    if let Some(value) = servers_offline_url {
+        next.servers_offline_url = optional_https_value(
+            "MM_SERVERS_OFFLINE_URL",
+            &value,
+            Some("/api/internal/servers/offline"),
+        )?;
+    }
+    if let Some(value) = servers_deregister_url {
+        next.servers_deregister_url = optional_https_value(
+            "MM_SERVERS_DEREGISTER_URL",
+            &value,
+            Some("/api/internal/servers/deregister"),
+        )?;
+    }
+    if let Some(value) = registration_key
+        && !value.is_empty()
+    {
+        if !valid_registration_key(&value) {
+            return Err(ConfigError::Invalid("MM_REGISTRATION_KEY"));
+        }
+        next.registration_key = Some(value);
+    }
+    Ok(next)
+}
+
+pub fn connection_fields_changed(
+    current: &MatchmakingSettings,
+    next: &MatchmakingSettings,
+) -> bool {
+    current.region != next.region
+        || current.control_url != next.control_url
+        || current.servers_register_url != next.servers_register_url
+        || current.servers_online_url != next.servers_online_url
+        || current.servers_offline_url != next.servers_offline_url
+        || current.servers_deregister_url != next.servers_deregister_url
+        || current.registration_key != next.registration_key
 }
 
 fn value(name: &'static str) -> Result<Option<String>, ConfigError> {
@@ -182,8 +340,57 @@ fn optional(name: &'static str) -> Result<Option<String>, ConfigError> {
     Ok(value(name)?.filter(|value| !value.trim().is_empty()))
 }
 
-fn required(name: &'static str) -> Result<String, ConfigError> {
-    optional(name)?.ok_or(ConfigError::Missing(name))
+fn optional_limited(name: &'static str, max: usize) -> Result<Option<String>, ConfigError> {
+    match optional(name)? {
+        Some(value) if value.len() > max => Err(ConfigError::Invalid(name)),
+        other => Ok(other),
+    }
+}
+
+fn optional_https(name: &'static str, suffix: Option<&str>) -> Result<Option<String>, ConfigError> {
+    match optional(name)? {
+        Some(value) => optional_https_value(name, &value, suffix),
+        None => Ok(None),
+    }
+}
+
+fn optional_https_value(
+    name: &'static str,
+    value: &str,
+    suffix: Option<&str>,
+) -> Result<Option<String>, ConfigError> {
+    if value.trim().is_empty() {
+        return Ok(None);
+    }
+    if value.len() > 2048 {
+        return Err(ConfigError::Invalid(name));
+    }
+    match suffix {
+        Some(suffix) => {
+            https_endpoint_value(name, value, suffix)?;
+        }
+        None => {
+            https_url(name, value)?;
+        }
+    }
+    Ok(Some(value.to_owned()))
+}
+
+fn optional_registration_key(name: &'static str) -> Result<Option<String>, ConfigError> {
+    match optional(name)? {
+        Some(value) if valid_registration_key(&value) => Ok(Some(value)),
+        Some(_) => Err(ConfigError::Invalid(name)),
+        None => Ok(None),
+    }
+}
+
+pub fn valid_registration_key(value: &str) -> bool {
+    value.strip_prefix("mm_reg_").is_some_and(|key| {
+        key.len() == 43
+            && key
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    })
 }
 
 pub(super) fn parsed<T: FromStr>(name: &'static str, default: T) -> Result<T, ConfigError> {
@@ -253,8 +460,8 @@ fn https_url(name: &'static str, value: &str) -> Result<Url, ConfigError> {
     Ok(url)
 }
 
-fn https_endpoint(name: &'static str, suffix: &str) -> Result<Url, ConfigError> {
-    let url = https_url(name, &required(name)?)?;
+fn https_endpoint_value(name: &'static str, value: &str, suffix: &str) -> Result<Url, ConfigError> {
+    let url = https_url(name, value)?;
     if !url.path().ends_with(suffix) {
         return Err(ConfigError::Invalid(name));
     }

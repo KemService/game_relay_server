@@ -29,7 +29,8 @@ pub(super) fn relay(data_dir: &Path) -> Command {
         .env_clear()
         .env("DATA_DIR", data_dir)
         .env("ADMIN_ROOT_USERNAME", "relayroot")
-        .env("ADMIN_ROOT_PASSWORD", "root-pass-1");
+        .env("ADMIN_ROOT_PASSWORD", "root-pass-1")
+        .env("MATCHMAKING_AUTO_REGISTER", "false");
     command
 }
 

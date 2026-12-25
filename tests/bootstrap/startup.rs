@@ -42,7 +42,7 @@ fn direct_rooms_and_matchmaking_can_be_enabled_independently() {
     let direct_only = RunningRelay::start(
         relay(direct_data.path())
             .env("DIRECT_ROOMS_ENABLED", "true")
-            .env("MATCHMAKING_ENABLED", "false")
+            .env("MATCHMAKING_AUTO_REGISTER", "false")
             .env("ROOM_MAX_DURATION_SEC", "0"),
     );
     let discovery = direct_only.get("/api/protocols");
@@ -53,7 +53,7 @@ fn direct_rooms_and_matchmaking_can_be_enabled_independently() {
     let matchmaking_only = RunningRelay::start(
         relay(matchmaking_data.path())
             .env("DIRECT_ROOMS_ENABLED", "false")
-            .env("MATCHMAKING_ENABLED", "true")
+            .env("MATCHMAKING_AUTO_REGISTER", "false")
             .env("CLIENT_HOST", "relay.example")
             .env("CLIENT_PORT", "7788")
             .env("PUBLIC_WS_SECURE", "true")
@@ -81,7 +81,7 @@ fn direct_rooms_and_matchmaking_can_be_enabled_independently() {
         json!({
             "success": true, "error_code": null, "error_message": null,
             "data": {
-                "direct_rooms_enabled": false, "matchmaking_enabled": true,
+                "direct_rooms_enabled": false, "matchmaking_enabled": false,
                 "max_packet_size_bytes": 65536,
                 "protocols": [{
                     "name": "ws", "path": "/ws", "port": 7788, "secure": true,
@@ -98,7 +98,7 @@ fn matchmaking_disabled_runs_direct_rooms_without_registration() {
     let server = RunningRelay::start(
         relay(data.path())
             .env("DIRECT_ROOMS_ENABLED", "true")
-            .env("MATCHMAKING_ENABLED", "false"),
+            .env("MATCHMAKING_AUTO_REGISTER", "false"),
     );
 
     assert_eq!(server.get("/healthz")["data"], json!({"status": "ok"}));
@@ -154,16 +154,23 @@ fn matchmaking_disabled_runs_direct_rooms_without_registration() {
 }
 
 #[test]
-fn startup_requires_matchmaking_credentials_only_when_enabled() {
+fn auto_register_without_connection_settings_stays_unregistered() {
     let data = tempdir().expect("create test state directory");
-    let output = relay(data.path())
-        .env("MATCHMAKING_ENABLED", "true")
-        .env("CLIENT_HOST", "relay.example")
-        .output()
-        .expect("start Relay without a required credential");
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr).trim_end(),
-        "[ERROR] MM_REGISTRATION_KEY is required when MATCHMAKING_ENABLED=true."
+    let server = RunningRelay::start(
+        relay(data.path())
+            .env("MATCHMAKING_AUTO_REGISTER", "true")
+            .env("CLIENT_HOST", "relay.example"),
     );
+    let discovery = server.get("/api/protocols");
+    assert_eq!(discovery["data"]["matchmaking_enabled"], false);
+    let (accept_headers, _) = super::support::request_json(
+        "POST",
+        server.control,
+        "/internal/rooms/accept",
+        "{}",
+        None,
+        None,
+        false,
+    );
+    assert!(accept_headers.starts_with("HTTP/1.1 404 "));
 }

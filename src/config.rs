@@ -5,10 +5,13 @@ mod state;
 use std::fmt;
 
 pub use admin::AdminConfig;
-pub use startup::{AllowedOrigins, MasterDisconnectPolicy, MatchmakingConfig, StartupConfig};
+pub use startup::{
+    AllowedOrigins, MasterDisconnectPolicy, MatchmakingConfig, MatchmakingSettings, StartupConfig,
+    connection_fields_changed, validate_matchmaking_patch,
+};
 pub use state::{
     AccountError, AccountStatus, AdminAccount, AdminPermission, AdminSession, ConfigStore,
-    SESSION_TTL_SECS, StoreError,
+    MatchmakingStatus, SESSION_TTL_SECS, StoreError,
 };
 
 pub struct Config {
@@ -37,10 +40,7 @@ impl fmt::Display for ConfigError {
                 )
             }
             Self::Missing(name) => {
-                write!(
-                    formatter,
-                    "{name} is required when MATCHMAKING_ENABLED=true."
-                )
+                write!(formatter, "{name} is required.")
             }
             Self::Stored(error) => error.fmt(formatter),
         }
@@ -67,7 +67,15 @@ impl Config {
             } else {
                 AdminConfig::default()
             };
-        let store = ConfigStore::open(&startup.data_dir, seed)
+        let mut matchmaking = if ConfigStore::needs_matchmaking_seed(&startup.data_dir)
+            .map_err(ConfigError::Stored)?
+        {
+            MatchmakingSettings::from_env()?
+        } else {
+            MatchmakingSettings::default()
+        };
+        matchmaking.control_url = MatchmakingSettings::control_url_from_env()?;
+        let store = ConfigStore::open(&startup.data_dir, seed, matchmaking)
             .await
             .map_err(ConfigError::Stored)?;
         let root_username = optional_env("ADMIN_ROOT_USERNAME")?;

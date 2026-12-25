@@ -3,18 +3,20 @@ use tempfile::tempdir;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use super::support::{
-    RunningRelay, assert_ws_rejection, command, connect_ws, direct_reply, enrollment, get_control,
-    post_direct, post_json, relay,
+    RunningRelay, assert_ws_rejection, command, connect_ws, direct_reply, get_control, post_direct,
+    post_json, relay, seed_enrollment,
 };
 
 #[tokio::test]
 async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
     const PATH: &str = "/internal/rooms/accept";
     const SECRET: &str = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const CODE: &str = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
     let data = tempdir().expect("create test state directory");
+    seed_enrollment(data.path(), CODE, None, true);
     let server = RunningRelay::start(
         relay(data.path())
-            .env("MATCHMAKING_ENABLED", "true")
+            .env("MATCHMAKING_AUTO_REGISTER", "false")
             .env("CLIENT_HOST", "relay.example")
             .env("CLIENT_PORT", "7789")
             .env("CONTROL_URL", "https://relay.example:9000")
@@ -40,21 +42,17 @@ async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
             .env("MAX_BOTS", "1"),
     );
     const VERIFY: &str = "/api/internal/matchmaking/verify";
-    let code = (0..100)
-        .find_map(|_| {
-            let result = enrollment(data.path()).map(|row| row.0);
-            if result.is_none() {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            result
-        })
-        .expect("enrollment code is persisted");
+    let code = CODE;
     let verify_body = json!({"server_secret": SECRET}).to_string();
+    assert_eq!(
+        server.get("/api/protocols")["data"]["matchmaking_enabled"],
+        false
+    );
     for (address, auth, status) in [
-        (server.address, code.as_str(), "404"),
+        (server.address, code, "404"),
         (server.control, "wrong", "401"),
-        (server.control, code.as_str(), "204"),
-        (server.control, code.as_str(), "204"),
+        (server.control, code, "204"),
+        (server.control, code, "204"),
     ] {
         assert!(
             post_json(address, VERIFY, &verify_body, Some(auth))
@@ -62,7 +60,10 @@ async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
                 .starts_with(&format!("HTTP/1.1 {status} "))
         );
     }
-    let code = code.as_str();
+    assert_eq!(
+        server.get("/api/protocols")["data"]["matchmaking_enabled"],
+        true
+    );
     let other_secret = json!({"server_secret":"B".repeat(43)}).to_string();
     assert!(
         post_json(server.control, VERIFY, &other_secret, Some(code))

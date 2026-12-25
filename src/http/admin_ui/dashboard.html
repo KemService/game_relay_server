@@ -23,6 +23,11 @@
       <div id="config"></div>
       <button type="button" id="edit-config" class="hidden">Sửa</button>
     </section>
+    <section class="card">
+      <h2>Matchmaking</h2>
+      <div id="matchmaking"></div>
+      <div class="row" id="matchmaking-controls"></div>
+    </section>
   </main>
   <div class="modal hidden" id="config-modal">
     <section class="card">
@@ -32,6 +37,18 @@
       <div class="row">
         <button type="submit" form="config-form">Lưu</button>
         <button type="button" class="secondary" id="cancel-config">Hủy</button>
+      </div>
+    </section>
+  </div>
+  <div class="modal hidden" id="matchmaking-modal">
+    <section class="card">
+      <h2>Sửa kết nối Matchmaking</h2>
+      <p class="muted">Cấu hình mới chỉ áp dụng ở lần Đăng ký tiếp theo.</p>
+      <form id="matchmaking-form"></form>
+      <p class="error" id="matchmaking-error"></p>
+      <div class="row">
+        <button type="submit" form="matchmaking-form">Lưu</button>
+        <button type="button" class="secondary" id="cancel-matchmaking">Hủy</button>
       </div>
     </section>
   </div>

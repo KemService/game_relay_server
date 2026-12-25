@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use game_relay_server::config::{AdminConfig, ConfigStore, StoreError};
+use game_relay_server::config::{AdminConfig, ConfigStore, MatchmakingSettings, StoreError};
 use tempfile::tempdir;
 
 #[tokio::test]
@@ -12,7 +12,7 @@ async fn seeds_full_admin_config_when_database_is_empty() {
         max_bots: 0,
         ..AdminConfig::default()
     };
-    let store = ConfigStore::open(directory.path(), seed)
+    let store = ConfigStore::open(directory.path(), seed, MatchmakingSettings::default())
         .await
         .expect("open empty store");
     assert_eq!(store.admin(), seed);
@@ -30,7 +30,7 @@ async fn seeds_full_admin_config_when_database_is_empty() {
 async fn restores_admin_overrides() {
     let directory = tempdir().expect("create test state directory");
     let seed = AdminConfig::default();
-    let store = ConfigStore::open(directory.path(), seed)
+    let store = ConfigStore::open(directory.path(), seed, MatchmakingSettings::default())
         .await
         .expect("open empty store");
     assert_eq!(store.admin(), seed);
@@ -51,9 +51,13 @@ async fn restores_admin_overrides() {
         max_rooms: 99,
         ..seed
     };
-    let reopened = ConfigStore::open(directory.path(), ignored_seed)
-        .await
-        .expect("reopen state");
+    let reopened = ConfigStore::open(
+        directory.path(),
+        ignored_seed,
+        MatchmakingSettings::default(),
+    )
+    .await
+    .expect("reopen state");
     assert_eq!(
         reopened.admin(),
         AdminConfig {
@@ -69,9 +73,13 @@ async fn restores_admin_overrides() {
 #[tokio::test]
 async fn partial_patch_keeps_fields_that_were_not_sent() {
     let directory = tempdir().expect("create test state directory");
-    let store = ConfigStore::open(directory.path(), AdminConfig::default())
-        .await
-        .expect("open store");
+    let store = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        MatchmakingSettings::default(),
+    )
+    .await
+    .expect("open store");
     let before = store.admin();
     let patched = store
         .patch_admin(br#"{"MAX_ROOMS": 50}"#)
@@ -87,9 +95,13 @@ async fn partial_patch_keeps_fields_that_were_not_sent() {
     );
     drop(store);
 
-    let reopened = ConfigStore::open(directory.path(), AdminConfig::default())
-        .await
-        .expect("reopen store");
+    let reopened = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        MatchmakingSettings::default(),
+    )
+    .await
+    .expect("reopen store");
     assert_eq!(reopened.admin().max_rooms, 50);
     assert_eq!(reopened.admin().max_players, before.max_players);
 }
@@ -97,9 +109,13 @@ async fn partial_patch_keeps_fields_that_were_not_sent() {
 #[tokio::test]
 async fn backfills_missing_admin_keys_without_overwriting_existing_values() {
     let directory = tempdir().expect("create test state directory");
-    let store = ConfigStore::open(directory.path(), AdminConfig::default())
-        .await
-        .expect("open store");
+    let store = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        MatchmakingSettings::default(),
+    )
+    .await
+    .expect("open store");
     store
         .patch_admin(br#"{"MAX_ROOMS": 20}"#)
         .await
@@ -119,7 +135,7 @@ async fn backfills_missing_admin_keys_without_overwriting_existing_values() {
         auth_timeout_sec: 7,
         ..AdminConfig::default()
     };
-    let reopened = ConfigStore::open(directory.path(), seed)
+    let reopened = ConfigStore::open(directory.path(), seed, MatchmakingSettings::default())
         .await
         .expect("reopen and backfill");
     assert_eq!(reopened.admin().max_rooms, 20);
@@ -130,9 +146,13 @@ async fn backfills_missing_admin_keys_without_overwriting_existing_values() {
 #[tokio::test]
 async fn rejects_entire_patch_when_any_value_is_invalid() {
     let directory = tempdir().expect("create test state directory");
-    let store = ConfigStore::open(directory.path(), AdminConfig::default())
-        .await
-        .expect("open store");
+    let store = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        MatchmakingSettings::default(),
+    )
+    .await
+    .expect("open store");
     let initial = store
         .patch_admin(br#"{"MAX_ROOMS": 40}"#)
         .await
@@ -180,18 +200,26 @@ async fn rejects_entire_patch_when_any_value_is_invalid() {
         assert_eq!(store.admin(), initial);
     }
     drop(store);
-    let reopened = ConfigStore::open(directory.path(), AdminConfig::default())
-        .await
-        .expect("reopen store");
+    let reopened = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        MatchmakingSettings::default(),
+    )
+    .await
+    .expect("reopen store");
     assert_eq!(reopened.admin(), initial);
 }
 
 #[tokio::test]
 async fn failed_sqlite_write_leaves_loaded_state_and_allows_retry() {
     let directory = tempdir().expect("create test state directory");
-    let store = ConfigStore::open(directory.path(), AdminConfig::default())
-        .await
-        .expect("open store");
+    let store = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        MatchmakingSettings::default(),
+    )
+    .await
+    .expect("open store");
     let initial = store
         .patch_admin(br#"{"MAX_ROOMS": 30}"#)
         .await
@@ -219,9 +247,13 @@ async fn failed_sqlite_write_leaves_loaded_state_and_allows_retry() {
         .await
         .expect("retry a write");
     drop(store);
-    let reopened = ConfigStore::open(directory.path(), AdminConfig::default())
-        .await
-        .expect("reopen store");
+    let reopened = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        MatchmakingSettings::default(),
+    )
+    .await
+    .expect("reopen store");
     assert_eq!(reopened.admin().max_rooms, 30);
     assert_eq!(reopened.admin().room_max_players, 10);
 }
@@ -230,9 +262,13 @@ async fn failed_sqlite_write_leaves_loaded_state_and_allows_retry() {
 async fn concurrent_reads_and_writes_stay_consistent() {
     let directory = tempdir().expect("create test state directory");
     let store = Arc::new(
-        ConfigStore::open(directory.path(), AdminConfig::default())
-            .await
-            .expect("open store"),
+        ConfigStore::open(
+            directory.path(),
+            AdminConfig::default(),
+            MatchmakingSettings::default(),
+        )
+        .await
+        .expect("open store"),
     );
     store
         .bootstrap_root(Some("relayroot"), Some("root-pass-1"))
@@ -266,4 +302,156 @@ async fn concurrent_reads_and_writes_stay_consistent() {
         task.await.expect("join concurrent task");
     }
     assert_eq!(store.admin().max_rooms, 21);
+}
+
+#[tokio::test]
+async fn concurrent_patches_keep_cache_aligned_with_sqlite() {
+    let directory = tempdir().expect("create test state directory");
+    let store = Arc::new(
+        ConfigStore::open(
+            directory.path(),
+            AdminConfig::default(),
+            MatchmakingSettings::default(),
+        )
+        .await
+        .expect("open store"),
+    );
+    let patches: [&[u8]; 5] = [
+        br#"{"MAX_ROOMS": 31}"#,
+        br#"{"MAX_PLAYERS": 41}"#,
+        br#"{"MAX_BOTS": 2}"#,
+        br#"{"AUTH_TIMEOUT_SEC": 12}"#,
+        br#"{"ROOM_EMPTY_TIMEOUT_SEC": 45}"#,
+    ];
+    let mut tasks = Vec::new();
+    for index in 0..8 {
+        let store = Arc::clone(&store);
+        tasks.push(tokio::spawn(async move {
+            for round in 0..25 {
+                store
+                    .patch_admin(patches[(index + round) % patches.len()])
+                    .await
+                    .expect("concurrent patch");
+                let _ = store.admin();
+            }
+        }));
+    }
+    for task in tasks {
+        task.await.expect("join concurrent patch");
+    }
+    let cached = store.admin();
+    drop(store);
+
+    let reopened = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        MatchmakingSettings::default(),
+    )
+    .await
+    .expect("reopen store");
+    assert_eq!(cached, reopened.admin());
+}
+
+fn sample_matchmaking() -> MatchmakingSettings {
+    MatchmakingSettings {
+        auto_register: true,
+        region: Some("ap-southeast".into()),
+        control_url: Some("https://relay-control.example".into()),
+        servers_register_url: Some(
+            "https://matchmaking.example/api/internal/servers/register".into(),
+        ),
+        servers_online_url: Some("https://matchmaking.example/api/internal/servers/online".into()),
+        servers_offline_url: Some(
+            "https://matchmaking.example/api/internal/servers/offline".into(),
+        ),
+        servers_deregister_url: Some(
+            "https://matchmaking.example/api/internal/servers/deregister".into(),
+        ),
+        registration_key: Some(format!("mm_reg_{}", "A".repeat(43))),
+    }
+}
+
+#[tokio::test]
+async fn seeds_matchmaking_settings_when_database_is_empty() {
+    let directory = tempdir().expect("create test state directory");
+    let seed = sample_matchmaking();
+    let store = ConfigStore::open(directory.path(), AdminConfig::default(), seed.clone())
+        .await
+        .expect("open empty store");
+    assert_eq!(store.matchmaking_settings(), seed);
+    drop(store);
+
+    let ignored = MatchmakingSettings {
+        auto_register: false,
+        region: Some("eu-west".into()),
+        ..sample_matchmaking()
+    };
+    let reopened = ConfigStore::open(directory.path(), AdminConfig::default(), ignored)
+        .await
+        .expect("reopen store");
+    assert_eq!(reopened.matchmaking_settings(), seed);
+}
+
+#[tokio::test]
+async fn sqlite_matchmaking_settings_win_over_later_seed() {
+    let directory = tempdir().expect("create test state directory");
+    let store = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        MatchmakingSettings {
+            auto_register: false,
+            ..MatchmakingSettings::default()
+        },
+    )
+    .await
+    .expect("open store");
+    store
+        .save_matchmaking_settings(sample_matchmaking())
+        .await
+        .expect("save settings");
+    drop(store);
+
+    let reopened = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        MatchmakingSettings {
+            auto_register: false,
+            region: Some("changed".into()),
+            ..sample_matchmaking()
+        },
+    )
+    .await
+    .expect("reopen store");
+    assert_eq!(reopened.matchmaking_settings(), sample_matchmaking());
+}
+
+#[tokio::test]
+async fn control_url_comes_from_the_latest_seed() {
+    let directory = tempdir().expect("create test state directory");
+    let store = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        sample_matchmaking(),
+    )
+    .await
+    .expect("open store");
+    drop(store);
+
+    let reopened = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        MatchmakingSettings {
+            control_url: Some("https://relay-control-next.example".into()),
+            region: Some("changed".into()),
+            ..sample_matchmaking()
+        },
+    )
+    .await
+    .expect("reopen store");
+    let settings = reopened.matchmaking_settings();
+    assert_eq!(
+        settings.control_url.as_deref(),
+        Some("https://relay-control-next.example")
+    );
+    assert_eq!(settings.region.as_deref(), Some("ap-southeast"));
 }
