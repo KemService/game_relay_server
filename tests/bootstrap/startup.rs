@@ -1,7 +1,12 @@
+use std::{
+    net::TcpStream,
+    time::Duration,
+};
+
 use serde_json::json;
 use tempfile::tempdir;
 
-use super::support::{RunningRelay, relay};
+use super::support::{RunningRelay, post_direct, relay};
 
 #[test]
 fn defaults_to_info_and_honors_the_log_threshold() {
@@ -86,6 +91,32 @@ fn direct_rooms_and_matchmaking_can_be_enabled_independently() {
                 }]
             }
         })
+    );
+}
+
+#[test]
+fn matchmaking_disabled_runs_direct_rooms_without_registration() {
+    let data = tempdir().expect("create test state directory");
+    let server = RunningRelay::start(
+        relay(data.path())
+            .env("DIRECT_ROOMS_ENABLED", "true")
+            .env("MATCHMAKING_ENABLED", "false"),
+    );
+
+    assert_eq!(server.get("/healthz")["data"], json!({"status": "ok"}));
+    let discovery = server.get("/api/protocols");
+    assert_eq!(discovery["data"]["direct_rooms_enabled"], true);
+    assert_eq!(discovery["data"]["matchmaking_enabled"], false);
+
+    let (headers, created) = post_direct(&server, r#"{"max_players":2}"#);
+    assert!(headers.starts_with("HTTP/1.1 201 "));
+    assert_eq!(created["success"], true);
+    assert!(created["data"]["room_id"].as_str().is_some());
+    assert!(created["data"]["join_token"].as_str().is_some());
+
+    assert!(
+        TcpStream::connect_timeout(&server.control, Duration::from_millis(200)).is_err(),
+        "control listener must stay closed when Matchmaking is disabled"
     );
 }
 

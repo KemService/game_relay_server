@@ -62,8 +62,7 @@ impl Relay {
                 return;
             };
             let secret = state.store().server_secret().map(str::to_owned);
-            if config.deregister_on_shutdown
-                && let Some(secret) = secret
+            if let Some(secret) = secret
                 && matchmaking::offline(client, config, &secret).await.is_err()
             {
                 Logger::new(state.startup.log_level)

@@ -61,7 +61,6 @@ pub struct MatchmakingConfig {
     pub registration_key: String,
     pub ca_cert: Option<PathBuf>,
     pub register_retry_max: u32,
-    pub deregister_on_shutdown: bool,
 }
 
 impl StartupConfig {
@@ -175,7 +174,6 @@ impl MatchmakingConfig {
             registration_key,
             ca_cert: optional("MM_CA_CERT_PATH")?.map(PathBuf::from),
             register_retry_max: parsed("REGISTER_RETRY_MAX", 30)?,
-            deregister_on_shutdown: parsed("DEREGISTER_ON_SHUTDOWN", true)?,
         })
     }
 }
