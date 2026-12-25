@@ -4,6 +4,7 @@ mod admin;
 mod control;
 mod direct;
 mod lifecycle;
+mod tcp;
 mod upgrade;
 
 pub use lifecycle::Relay;
@@ -140,13 +141,21 @@ async fn protocols(State(state): State<Arc<PublicState>>) -> Json<ApiResult<Disc
         matchmaking_enabled: state.store.matchmaking_status()
             == crate::config::MatchmakingStatus::Verified,
         max_packet_size_bytes: startup.max_packet_size_bytes,
-        protocols: [Protocol {
+        protocols: std::iter::once(Protocol {
             name: "ws",
-            path: WS_PATH,
+            path: Some(WS_PATH),
             port: startup.client_port,
             secure: startup.public_ws_secure,
             subprotocol: SUBPROTOCOL,
-        }],
+        })
+        .chain(startup.tcp_listen_addr.map(|address| Protocol {
+            name: "tcp",
+            path: None,
+            port: address.port(),
+            secure: false,
+            subprotocol: SUBPROTOCOL,
+        }))
+        .collect(),
     })))
 }
 
@@ -250,13 +259,14 @@ struct Discovery {
     direct_rooms_enabled: bool,
     matchmaking_enabled: bool,
     max_packet_size_bytes: usize,
-    protocols: [Protocol; 1],
+    protocols: Vec<Protocol>,
 }
 
 #[derive(Serialize)]
 struct Protocol {
     name: &'static str,
-    path: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<&'static str>,
     port: u16,
     secure: bool,
     subprotocol: &'static str,

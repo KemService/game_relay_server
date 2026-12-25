@@ -17,6 +17,7 @@ async fn main() -> ExitCode {
     let logger = Logger::new(config.startup.log_level);
     let address = config.startup.public_listen_addr;
     let control_address = config.startup.control_listen_addr;
+    let tcp_address = config.startup.tcp_listen_addr;
     let grace = config.startup.shutdown_grace;
     let relay = match Relay::new(config) {
         Ok(relay) => relay,
@@ -35,7 +36,21 @@ async fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
+    let tcp_listener = match tcp_address {
+        Some(address) => match TcpListener::bind(address).await {
+            Ok(listener) => Some(listener),
+            Err(_) => {
+                logger.log(Level::Error, "Could not bind TCP_LISTEN_ADDR.");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
+
     let mut listeners = tokio::task::JoinSet::new();
+    if let Some(listener) = tcp_listener {
+        listeners.spawn(relay.serve_tcp(listener));
+    }
     listeners.spawn(async move { axum::serve(listener, public).await });
     listeners.spawn(async move {
         axum::serve(

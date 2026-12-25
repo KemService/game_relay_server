@@ -100,6 +100,7 @@ pub(crate) async fn run_peer(
         }
         SessionEnd::PeerClosed { .. } => {
             // The WebSocket stack queues the close acknowledgement while reading.
+            // TCP has no acknowledgement; dropping the socket is enough.
             let _ = timeout(limits.idle_timeout, output.flush()).await;
         }
         SessionEnd::Disconnected => {}

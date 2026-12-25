@@ -61,6 +61,22 @@ Browser clients must send an allowed `Origin`. Native clients may omit `Origin`.
 
 If the handshake is rejected, the body uses the same JSON envelope as other public APIs. Missing or wrong subprotocol is HTTP `400` / `UNSUPPORTED_VERSION`. A disallowed Origin is HTTP `403` / `INVALID_REQUEST`. A stopped process or a process at `MAX_CONNECTIONS` is HTTP `503` / `SERVICE_UNAVAILABLE`.
 
+### TCP
+
+When the operator enables TCP, `protocols` has a second entry:
+
+```json
+{ "name": "tcp", "port": 7777, "secure": false, "subprotocol": "relay.v1" }
+```
+
+1. Open a TCP connection to that port on the same host.
+2. Send the same Relay frames, each prefixed with a 4-byte big-endian length. See [TCP transport](protocol.md#tcp-transport).
+3. Send an authentication command before `AUTH_TIMEOUT_SEC` elapses.
+4. Answer each empty keepalive with an empty message.
+5. To leave for good, send close code `1000` before closing the socket.
+
+A TCP stream can split or merge messages, so read exactly 4 bytes, then exactly `length` bytes. TCP and WebSocket players can share a room. Tokens travel in clear text unless a TLS proxy is in front.
+
 ## Direct rooms
 
 Use this path when `direct_rooms_enabled` is true. The game client talks only to the Relay.

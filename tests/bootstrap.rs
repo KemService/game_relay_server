@@ -12,5 +12,7 @@ mod session;
 mod startup;
 #[path = "bootstrap/support.rs"]
 mod support;
+#[path = "bootstrap/tcp.rs"]
+mod tcp;
 #[path = "bootstrap/websocket.rs"]
 mod websocket;

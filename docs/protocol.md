@@ -2,7 +2,7 @@
 
 This document is the wire reference for game clients. For the integration flow, see [client.md](client.md).
 
-Phase 1 uses WebSocket binary frames only. TCP and KCP are not available.
+Clients use WebSocket binary frames, or raw TCP when the operator sets `ENABLE_TCP=true`. Both share rooms, opcodes, and limits. KCP is not available.
 
 ## Transport
 
@@ -12,7 +12,30 @@ Phase 1 uses WebSocket binary frames only. TCP and KCP are not available.
 - Native SDKs may omit the `Origin` header. Browser clients must send an Origin allowed by `WS_ALLOWED_ORIGINS`.
 - Default maximum frame size: `MAX_PACKET_SIZE_BYTES` (65536). `GET /api/protocols` returns the live value as `max_packet_size_bytes`.
 
-Every Relay frame is one WebSocket binary message.
+Every Relay frame is one WebSocket binary message, or one TCP message body.
+
+## TCP transport
+
+The TCP listener (`TCP_LISTEN_ADDR`, default port `7777`) has no handshake and no TLS. The protocol version is `relay.v1`. Every message is a length followed by that many bytes:
+
+```text
+offset  size    field
+0       4       length (u32, big-endian; excludes these 4 bytes)
+4       length  body
+```
+
+| `length` | Body | WebSocket equivalent |
+| --- | --- | --- |
+| `0` | Empty keepalive | Ping / pong |
+| `2` | Close code (`u16`, big-endian) | Close frame |
+| `3` or more | One Relay frame, as in [Frame layout](#frame-layout) | Binary message |
+| `1` | `INVALID_FRAME` | |
+
+- The server sends a keepalive every `WS_PING_INTERVAL_SEC`. The client must send traffic (a keepalive or `PING`) within `WS_IDLE_TIMEOUT_SEC`.
+- A client that sends close code `1000` leaves permanently. A connection that drops without it keeps the slot for reconnect.
+- Where this document says the server closes with a code, over TCP it sends the 2-byte close message and then closes the socket.
+- A `length` above the packet limit is `PACKET_TOO_LARGE` and closes the connection.
+- A connection is closed without any message when the server is stopped or at `MAX_CONNECTIONS`.
 
 ## Frame layout
 
