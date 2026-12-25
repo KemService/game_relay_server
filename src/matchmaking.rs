@@ -156,3 +156,24 @@ fn map_server_credential_status(status: StatusCode) -> RegisterError {
         _ => RegisterError::Rejected,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn register_rejects_unauthorized_without_stale_credential() {
+        assert!(matches!(
+            map_register_status(StatusCode::UNAUTHORIZED),
+            RegisterError::Rejected
+        ));
+    }
+
+    #[test]
+    fn server_credential_unauthorized_is_stale() {
+        assert!(matches!(
+            map_server_credential_status(StatusCode::UNAUTHORIZED),
+            RegisterError::StaleCredential
+        ));
+    }
+}

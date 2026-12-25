@@ -2,6 +2,8 @@
 mod direct;
 #[path = "bootstrap/matchmaking.rs"]
 mod matchmaking;
+#[path = "bootstrap/registration_recovery.rs"]
+mod registration_recovery;
 #[path = "bootstrap/session.rs"]
 mod session;
 #[path = "bootstrap/startup.rs"]

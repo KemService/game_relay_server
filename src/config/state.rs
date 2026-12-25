@@ -346,3 +346,43 @@ fn replace(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), StoreError>
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abandon_runtime_credentials_clears_secret_and_submitted() {
+        let directory = tempfile::tempdir().expect("create test state directory");
+        let mut store =
+            ConfigStore::open(directory.path(), AdminConfig::default()).expect("open store");
+        let code = store.prepare_enrollment().expect("persist verification code");
+        let secret = "C".repeat(43);
+        store.verify_enrollment(secret.clone()).expect("verify");
+        assert_eq!(store.server_secret(), Some(secret.as_str()));
+        assert!(store.enrollment_submitted());
+
+        store
+            .abandon_runtime_credentials()
+            .expect("abandon runtime credentials");
+        assert!(store.server_secret().is_none());
+        assert!(!store.enrollment_submitted());
+        assert_eq!(store.verification_code(), Some(code.as_str()));
+
+        let reopened =
+            ConfigStore::open(directory.path(), AdminConfig::default()).expect("reopen store");
+        assert!(reopened.server_secret().is_none());
+        assert!(!reopened.enrollment_submitted());
+        assert_eq!(reopened.verification_code(), Some(code.as_str()));
+    }
+
+    #[test]
+    fn abandon_runtime_credentials_without_secret_is_no_op() {
+        let directory = tempfile::tempdir().expect("create test state directory");
+        let mut store =
+            ConfigStore::open(directory.path(), AdminConfig::default()).expect("open store");
+        let code = store.prepare_enrollment().expect("persist verification code");
+        store.abandon_runtime_credentials().expect("no-op abandon");
+        assert_eq!(store.verification_code(), Some(code.as_str()));
+    }
+}

@@ -142,42 +142,61 @@ impl PublicState {
             if !self.rooms.is_running() {
                 return false;
             }
-            let (secret, code) = {
-                let mut store = self.store();
-                if let Some(secret) = store.server_secret() {
-                    (Some(secret.to_owned()), None)
-                } else if store.enrollment_submitted() {
-                    // A previously accepted registration is waiting for Verify.
-                    return true;
-                } else {
-                    let Ok(code) = store.prepare_enrollment() else {
-                        logger.log(Level::Error, "Could not save Matchmaking enrollment state.");
-                        return false;
-                    };
-                    (None, Some(code))
-                }
-            };
-            let result = if let Some(secret) = secret {
+            let secret = self.store().server_secret().map(str::to_owned);
+            if let Some(secret) = secret {
                 match matchmaking::online(client, config, &secret).await {
+                    Ok(()) => {
+                        logger.log(Level::Info, "Matchmaking startup request acknowledged.");
+                        return true;
+                    }
                     Err(RegisterError::StaleCredential) => {
                         logger.log(
                             Level::Warn,
                             "Matchmaking rejected stored credential; re-registering.",
                         );
-                        let mut store = self.store();
-                        if store.abandon_runtime_credentials().is_err() {
+                        if self.store().abandon_runtime_credentials().is_err() {
                             logger.log(
                                 Level::Error,
                                 "Could not save Matchmaking enrollment state.",
                             );
                             return false;
                         }
+                    }
+                    Err(RegisterError::Retry) if attempt < config.register_retry_max => {
+                        tokio::select! {
+                            _ = stopped.changed() => return false,
+                            _ = sleep(Duration::from_secs(2)) => {}
+                        }
                         continue;
                     }
-                    other => other,
+                    Err(_) => break,
                 }
-            } else if let Some(code) = code {
-                let result = matchmaking::register(client, config, &code).await;
+            }
+            let code = {
+                let mut store = self.store();
+                if store.server_secret().is_some() {
+                    None
+                } else if store.enrollment_submitted() {
+                    // A previously accepted registration is waiting for Verify.
+                    return true;
+                } else {
+                    match store.prepare_enrollment() {
+                        Ok(code) => Some(code),
+                        Err(_) => {
+                            logger.log(
+                                Level::Error,
+                                "Could not save Matchmaking enrollment state.",
+                            );
+                            return false;
+                        }
+                    }
+                }
+            };
+            let Some(code) = code else {
+                continue;
+            };
+            let result = matchmaking::register(client, config, &code).await;
+            {
                 let mut store = self.store();
                 if store.server_secret().is_some() {
                     return true;
@@ -186,10 +205,7 @@ impl PublicState {
                     logger.log(Level::Error, "Could not save Matchmaking enrollment state.");
                     return false;
                 }
-                result
-            } else {
-                return false;
-            };
+            }
             match result {
                 Ok(()) => {
                     logger.log(Level::Info, "Matchmaking startup request acknowledged.");

@@ -45,8 +45,12 @@ chuyển tiếp đến listener control. Admin API và Director phải truy cậ
 được proxy và tin cậy chứng chỉ của nó. Dùng `MM_CA_CERT_PATH` cho CA
 riêng của proxy Matchmaking và gắn tệp PEM chỉ đọc vào container Relay.
 
-Compose dùng thời hạn dừng từ `SHUTDOWN_GRACE_SEC`. Giữ volume khi thay
-container để Relay báo đã bật bằng thông tin xác thực đã cấp.
+Compose dùng thời hạn dừng từ `SHUTDOWN_GRACE_SEC`. Giữ volume `relay-data`
+khi thay container: enrollment Matchmaking (`matchmaking_enrollment.json`)
+và `server_secret` nằm trong `/data`. Shutdown êm gọi `POST /offline` khi
+`DEREGISTER_ON_SHUTDOWN=true`; khởi động lại gọi `/online`. Nếu Matchmaking
+không còn nhận secret đã lưu, Relay tự đăng ký lại với cùng
+`verification_code` (trừ khi `register` trả `409`, cần xử lý trên Admin).
 
 ## Kiểm tra
 
