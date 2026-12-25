@@ -1,27 +1,29 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Đăng ký quản trị</title>
+  <title>Register · Relay Admin</title>
   <link rel="stylesheet" href="/admin/app.css">
 </head>
-<body>
-  <main>
-    <section class="card">
-      <h1>Đăng ký tài khoản</h1>
-      <p class="muted">Tài khoản mới sẽ chờ root duyệt trước khi vào trang vận hành.</p>
+<body class="auth-layout">
+  <main class="auth-main">
+    <section class="card auth-card">
+      <p class="brand-kicker">Relay Admin</p>
+      <h1>Create an account</h1>
+      <p class="muted">New accounts wait for root approval before they can open the operations pages.</p>
       <form id="register-form">
-        <label for="username">Tên đăng nhập</label>
+        <label for="username">Username</label>
         <input id="username" name="username" autocomplete="username" required>
-        <label for="password">Mật khẩu</label>
+        <label for="password">Password</label>
         <input id="password" name="password" type="password" autocomplete="new-password" required>
         <p class="error" id="error"></p>
-        <button type="submit">Đăng ký</button>
+        <button type="submit">Register</button>
       </form>
-      <p><a href="/admin/login">Đã có tài khoản? Đăng nhập</a></p>
+      <p><a href="/admin/login">Already have an account? Sign in</a></p>
     </section>
   </main>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/admin/app.js"></script>
 </body>
 </html>

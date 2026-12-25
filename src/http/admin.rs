@@ -26,6 +26,8 @@ const REGISTER_HTML: &str = include_str!("admin_ui/register.html");
 const PASSWORD_HTML: &str = include_str!("admin_ui/password.html");
 const PENDING_NOTICE_HTML: &str = include_str!("admin_ui/pending_notice.html");
 const DASHBOARD_HTML: &str = include_str!("admin_ui/dashboard.html");
+const CONFIGURATION_HTML: &str = include_str!("admin_ui/configuration.html");
+const MATCHMAKING_HTML: &str = include_str!("admin_ui/matchmaking.html");
 const ACCOUNTS_HTML: &str = include_str!("admin_ui/accounts.html");
 const PENDING_HTML: &str = include_str!("admin_ui/pending.html");
 const APP_CSS: &str = include_str!("admin_ui/app.css");
@@ -38,6 +40,8 @@ pub(super) fn router(state: Arc<PublicState>) -> Router<Arc<PublicState>> {
         .route("/admin/register", get(register_page))
         .route("/admin/password", get(password_page))
         .route("/admin/pending-notice", get(pending_notice_page))
+        .route("/admin/configuration", get(configuration_page))
+        .route("/admin/matchmaking", get(matchmaking_page))
         .route("/admin/accounts", get(accounts_page))
         .route("/admin/pending", get(pending_page))
         .route("/admin/app.css", get(css))
@@ -98,6 +102,12 @@ async fn pending_notice_page() -> Html<&'static str> {
 }
 async fn dashboard_page() -> Html<&'static str> {
     Html(DASHBOARD_HTML)
+}
+async fn configuration_page() -> Html<&'static str> {
+    Html(CONFIGURATION_HTML)
+}
+async fn matchmaking_page() -> Html<&'static str> {
+    Html(MATCHMAKING_HTML)
 }
 async fn accounts_page() -> Html<&'static str> {
     Html(ACCOUNTS_HTML)

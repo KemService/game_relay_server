@@ -1,27 +1,29 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Đăng nhập quản trị</title>
+  <title>Sign in · Relay Admin</title>
   <link rel="stylesheet" href="/admin/app.css">
 </head>
-<body>
-  <main>
-    <section class="card">
-      <h1>Đăng nhập quản trị Relay</h1>
-      <p class="muted">Dùng tài khoản root hoặc tài khoản đã đăng ký.</p>
+<body class="auth-layout">
+  <main class="auth-main">
+    <section class="card auth-card">
+      <p class="brand-kicker">Relay Admin</p>
+      <h1>Sign in</h1>
+      <p class="muted">Use the root account or a registered account.</p>
       <form id="login-form">
-        <label for="username">Tên đăng nhập</label>
+        <label for="username">Username</label>
         <input id="username" name="username" autocomplete="username" required>
-        <label for="password">Mật khẩu</label>
+        <label for="password">Password</label>
         <input id="password" name="password" type="password" autocomplete="current-password" required>
         <p class="error" id="error"></p>
-        <button type="submit">Đăng nhập</button>
+        <button type="submit">Sign in</button>
       </form>
-      <p><a href="/admin/register">Đăng ký tài khoản mới</a></p>
+      <p><a href="/admin/register">Create an account</a></p>
     </section>
   </main>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/admin/app.js"></script>
 </body>
 </html>

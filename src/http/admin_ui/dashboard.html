@@ -1,57 +1,49 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Quản trị Relay</title>
+  <title>Dashboard · Relay Admin</title>
   <link rel="stylesheet" href="/admin/app.css">
 </head>
-<body>
-  <header>
-    <strong>Quản trị Relay</strong>
-    <nav id="nav"></nav>
-  </header>
-  <main>
-    <p class="error" id="error"></p>
+<body class="app-layout">
+  <aside class="sidebar">
+    <div class="sidebar-brand">
+      <div class="brand-mark">
+        <p class="brand-kicker">Control plane</p>
+        <strong>Relay Admin</strong>
+      </div>
+      <button type="button" class="ghost nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="nav">Menu</button>
+    </div>
+    <nav id="nav" class="sidebar-nav"></nav>
+    <div class="sidebar-user" id="session-chip"></div>
+  </aside>
+  <div class="app-main">
+    <header class="page-header">
+      <h1>Server status</h1>
+    </header>
+    <main>
+      <p class="error" id="error"></p>
+      <section class="card">
+        <div class="card-head">
+          <h2>Health</h2>
+        </div>
+        <div class="grid" id="health"></div>
+        <div class="toolbar" id="controls"></div>
+      </section>
+    </main>
+  </div>
+  <div class="modal hidden" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <section class="card">
-      <h1>Trạng thái server</h1>
-      <div class="grid" id="health"></div>
-      <div class="row" id="controls"></div>
-    </section>
-    <section class="card">
-      <h2>Cấu hình</h2>
-      <div id="config"></div>
-      <button type="button" id="edit-config" class="hidden">Sửa</button>
-    </section>
-    <section class="card">
-      <h2>Matchmaking</h2>
-      <div id="matchmaking"></div>
-      <div class="row" id="matchmaking-controls"></div>
-    </section>
-  </main>
-  <div class="modal hidden" id="config-modal">
-    <section class="card">
-      <h2>Sửa cấu hình</h2>
-      <form id="config-form"></form>
-      <p class="error" id="config-error"></p>
-      <div class="row">
-        <button type="submit" form="config-form">Lưu</button>
-        <button type="button" class="secondary" id="cancel-config">Hủy</button>
+      <h2 id="confirm-title">Confirm</h2>
+      <p id="confirm-body"></p>
+      <div class="row modal-actions">
+        <button type="button" id="confirm-ok">Confirm</button>
+        <button type="button" class="secondary" id="confirm-cancel">Cancel</button>
       </div>
     </section>
   </div>
-  <div class="modal hidden" id="matchmaking-modal">
-    <section class="card">
-      <h2>Sửa kết nối Matchmaking</h2>
-      <p class="muted">Cấu hình mới chỉ áp dụng ở lần Đăng ký tiếp theo.</p>
-      <form id="matchmaking-form"></form>
-      <p class="error" id="matchmaking-error"></p>
-      <div class="row">
-        <button type="submit" form="matchmaking-form">Lưu</button>
-        <button type="button" class="secondary" id="cancel-matchmaking">Hủy</button>
-      </div>
-    </section>
-  </div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/admin/app.js"></script>
 </body>
 </html>

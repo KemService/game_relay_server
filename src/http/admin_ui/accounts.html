@@ -1,28 +1,55 @@
 <!DOCTYPE html>
-<html lang="vi">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Danh sách tài khoản</title>
+  <title>Accounts · Relay Admin</title>
   <link rel="stylesheet" href="/admin/app.css">
 </head>
-<body>
-  <header>
-    <strong>Danh sách tài khoản</strong>
-    <nav id="nav"></nav>
-  </header>
-  <main>
-    <p class="error" id="error"></p>
+<body class="app-layout">
+  <aside class="sidebar">
+    <div class="sidebar-brand">
+      <div class="brand-mark">
+        <p class="brand-kicker">Control plane</p>
+        <strong>Relay Admin</strong>
+      </div>
+      <button type="button" class="ghost nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="nav">Menu</button>
+    </div>
+    <nav id="nav" class="sidebar-nav"></nav>
+    <div class="sidebar-user" id="session-chip"></div>
+  </aside>
+  <div class="app-main">
+    <header class="page-header">
+      <h1>Accounts</h1>
+    </header>
+    <main>
+      <p class="error" id="error"></p>
+      <section class="card">
+        <div class="card-head">
+          <h2>Approved accounts</h2>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Username</th><th>Permission</th><th>Status</th><th>Actions</th></tr>
+            </thead>
+            <tbody id="accounts"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+  <div class="modal hidden" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <section class="card">
-      <h1>Tài khoản đã duyệt</h1>
-      <table>
-        <thead>
-          <tr><th>Tên đăng nhập</th><th>Quyền</th><th>Trạng thái</th><th>Thao tác</th></tr>
-        </thead>
-        <tbody id="accounts"></tbody>
-      </table>
+      <h2 id="confirm-title">Confirm</h2>
+      <p id="confirm-body"></p>
+      <div class="row modal-actions">
+        <button type="button" id="confirm-ok">Confirm</button>
+        <button type="button" class="secondary" id="confirm-cancel">Cancel</button>
+      </div>
     </section>
-  </main>
+  </div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/admin/app.js"></script>
 </body>
 </html>
