@@ -26,7 +26,7 @@ use axum::{
 use serde::Serialize;
 use tokio::{sync::Semaphore, time::Instant};
 
-use crate::config::Config;
+use crate::config::{Config, ConnectionLimits};
 use crate::protocol::{ApiResult, ErrorCode, SUBPROTOCOL};
 use crate::room::RoomManager;
 use crate::transport::SessionLimits;
@@ -45,7 +45,9 @@ struct PublicState {
     registered: std::sync::atomic::AtomicBool,
     suppress_auto_register: AtomicBool,
     matchmaking: RwLock<crate::config::MatchmakingSettings>,
-    connections: Arc<Semaphore>,
+    websocket_slots: Arc<Semaphore>,
+    tcp_slots: Arc<Semaphore>,
+    kcp_slots: Arc<Semaphore>,
     session: SessionLimits,
     auth_timeout_sec: AtomicU64,
     admin_generation: Mutex<u64>,
@@ -67,26 +69,33 @@ pub fn routers(config: Config) -> Result<(Router, Router), &'static str> {
 impl Relay {
     pub fn new(config: Config) -> Result<Self, &'static str> {
         let startup = &config.startup;
-        if !(1..=Semaphore::MAX_PERMITS).contains(&startup.max_connections) {
-            return Err("MAX_CONNECTIONS");
-        }
         if !(1..=Semaphore::MAX_PERMITS).contains(&startup.peer_outbound_queue_size) {
             return Err("PEER_OUTBOUND_QUEUE_SIZE");
         }
-        if startup.kcp_listen_addr.is_some()
-            && startup.max_packet_size_bytes > crate::transport::KCP_MAX_MESSAGE_SIZE
+        if startup
+            .kcp
+            .is_some_and(|kcp| startup.max_packet_size_bytes > kcp.max_message_size())
         {
             return Err("MAX_PACKET_SIZE_BYTES");
         }
-        let connections = Arc::new(Semaphore::new(startup.max_connections));
+        // A disabled transport gets no slots.
+        let slots = |limits: Option<ConnectionLimits>| {
+            Arc::new(Semaphore::new(
+                limits.map_or(0, |limits| limits.max_connections),
+            ))
+        };
+        let websocket_slots = slots(startup.websocket.as_ref().map(|ws| ws.connection));
+        let tcp_slots = slots(startup.tcp.map(|tcp| tcp.connection));
+        let kcp_slots = slots(startup.kcp.map(|kcp| kcp.connection));
         let (admin_generation, admin) = config.store.admin_snapshot();
         let rooms = RoomManager::new(startup, admin).map_err(|_| "ROOM_INBOX_SIZE")?;
         let session = SessionLimits {
             max_packet_size: startup.max_packet_size_bytes,
             outbound_capacity: startup.peer_outbound_queue_size,
             auth_timeout: Duration::from_secs(admin.auth_timeout_sec),
-            idle_timeout: startup.ws_idle_timeout,
-            ping_interval: startup.ws_ping_interval,
+            // Replaced by the timers of the transport that accepts the peer.
+            idle_timeout: Duration::ZERO,
+            ping_interval: Duration::ZERO,
             packets_per_sec: startup.max_packets_per_sec,
             rate_limit_kick_after: startup.rate_limit_kick_after,
             max_protocol_violations: startup.max_protocol_violations,
@@ -103,7 +112,9 @@ impl Relay {
             registered: std::sync::atomic::AtomicBool::new(false),
             suppress_auto_register: AtomicBool::new(false),
             matchmaking: RwLock::new(matchmaking),
-            connections,
+            websocket_slots,
+            tcp_slots,
+            kcp_slots,
             session,
             auth_timeout_sec: AtomicU64::new(admin.auth_timeout_sec),
             admin_generation: Mutex::new(admin_generation),
@@ -119,20 +130,21 @@ impl Relay {
     pub fn routers(&self) -> (Router, Router) {
         let state = Arc::clone(&self.0);
         let control = control::router(Arc::clone(&state));
-        let public = Router::new()
+        let mut public = Router::new()
             .route("/healthz", get(health))
             .route("/api/protocols", get(protocols))
             .route(
                 "/api/rooms/direct",
                 post(create_direct).layer(DefaultBodyLimit::max(4096)),
             )
-            .route(WS_PATH, get(websocket))
             .fallback(|| async { error(StatusCode::NOT_FOUND, ErrorCode::InvalidRequest) })
             .method_not_allowed_fallback(|| async {
                 error(StatusCode::METHOD_NOT_ALLOWED, ErrorCode::InvalidRequest)
-            })
-            .with_state(state);
-        (public, control)
+            });
+        if state.startup.websocket.is_some() {
+            public = public.route(WS_PATH, get(websocket));
+        }
+        (public.with_state(state), control)
     }
 }
 
@@ -147,28 +159,32 @@ async fn protocols(State(state): State<Arc<PublicState>>) -> Json<ApiResult<Disc
         matchmaking_enabled: state.store.matchmaking_status()
             == crate::config::MatchmakingStatus::Verified,
         max_packet_size_bytes: startup.max_packet_size_bytes,
-        protocols: std::iter::once(Protocol {
-            name: "ws",
-            path: Some(WS_PATH),
-            port: startup.client_port,
-            secure: startup.public_ws_secure,
-            subprotocol: SUBPROTOCOL,
-        })
-        .chain(startup.tcp_listen_addr.map(|address| Protocol {
-            name: "tcp",
-            path: None,
-            port: address.port(),
-            secure: false,
-            subprotocol: SUBPROTOCOL,
-        }))
-        .chain(startup.kcp_listen_addr.map(|address| Protocol {
-            name: "kcp",
-            path: None,
-            port: address.port(),
-            secure: false,
-            subprotocol: SUBPROTOCOL,
-        }))
-        .collect(),
+        protocols: startup
+            .websocket
+            .as_ref()
+            .map(|websocket| Protocol {
+                name: "ws",
+                path: Some(WS_PATH),
+                port: startup.client_port,
+                secure: websocket.public_secure,
+                subprotocol: SUBPROTOCOL,
+            })
+            .into_iter()
+            .chain(startup.tcp.map(|tcp| Protocol {
+                name: "tcp",
+                path: None,
+                port: tcp.listen_addr.port(),
+                secure: false,
+                subprotocol: SUBPROTOCOL,
+            }))
+            .chain(startup.kcp.map(|kcp| Protocol {
+                name: "kcp",
+                path: None,
+                port: kcp.listen_addr.port(),
+                secure: false,
+                subprotocol: SUBPROTOCOL,
+            }))
+            .collect(),
     })))
 }
 
@@ -208,9 +224,11 @@ impl PublicState {
         Duration::from_secs(self.auth_timeout_sec.load(Ordering::Relaxed))
     }
 
-    fn session_limits(&self) -> SessionLimits {
+    fn session_limits(&self, connection: ConnectionLimits) -> SessionLimits {
         SessionLimits {
             auth_timeout: self.auth_timeout(),
+            idle_timeout: connection.idle_timeout,
+            ping_interval: connection.ping_interval,
             ..self.session
         }
     }

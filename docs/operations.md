@@ -6,10 +6,10 @@ The process reads configuration from the environment, stores durable state in SQ
 
 | Listener | Default bind | Purpose |
 | --- | --- | --- |
-| Public | `PUBLIC_LISTEN_ADDR=0.0.0.0:7778` | Game HTTP and WebSocket (`/healthz`, `/api/protocols`, `/api/rooms/direct`, `/ws`) |
-| TCP (optional) | `TCP_LISTEN_ADDR=0.0.0.0:7777` | Raw TCP game clients; only when `ENABLE_TCP=true` |
-| KCP (optional) | `KCP_LISTEN_ADDR=0.0.0.0:7779` (UDP) | KCP game clients; only when `ENABLE_KCP=true` |
-| Control | `CONTROL_LISTEN_ADDR=0.0.0.0:9000` | Admin UI, Admin API, and Matchmaking callbacks |
+| Public | `HTTP_PORT=7778` | Game HTTP and WebSocket (`/healthz`, `/api/protocols`, `/api/rooms/direct`, and `/ws` unless `ENABLE_WEB_SOCKET=false`) |
+| TCP (optional) | `TCP_PORT=7777` | Raw TCP game clients; only when `ENABLE_TCP=true` |
+| KCP (optional) | `KCP_PORT=7779` (UDP) | KCP game clients; only when `ENABLE_KCP=true` |
+| Control | `CONTROL_PORT=9000` | Admin UI, Admin API, and Matchmaking callbacks |
 
 TCP and KCP are off by default and are not encrypted. Their ports are advertised from the listen addresses, so keep the same port numbers through Docker or NAT mapping, and open UDP for KCP.
 
@@ -32,13 +32,14 @@ The first start also needs `ADMIN_ROOT_USERNAME` and `ADMIN_ROOT_PASSWORD` when 
 
 ## Environment variables
 
+All listeners bind `BIND_ADDR` (default `0.0.0.0`); `CONTROL_BIND_ADDR` overrides it for Admin. Each transport has its own `WS_`, `TCP_` or `KCP_` `MAX_CONNECTIONS`, `PING_INTERVAL_SEC` and `IDLE_TIMEOUT_SEC`. The old names `PUBLIC_LISTEN_ADDR`, `PUBLIC_PORT`, `CONTROL_LISTEN_ADDR`, `TCP_LISTEN_ADDR`, `KCP_LISTEN_ADDR`, `MAX_CONNECTIONS` and `KCP_MAX_SESSIONS` stop startup.
+
 Copy [`.env.example`](../.env.example) and treat the comments there as the source of names and defaults. The process reads the **process environment**. It does not load `.env` by itself.
 
 | Class | When it applies | Examples |
 | --- | --- | --- |
 | Every boot | Restart the process after a change | Listen addresses, `DATA_DIR`, packet limits, `CLIENT_HOST`, `CONTROL_URL`, `MM_CA_CERT_PATH` |
 | Seed, then Admin | Copied into SQLite only when the stored row is empty | Room capacity, timeouts, `DIRECT_ROOMS_ENABLED`, Matchmaking URLs and key, `MATCHMAKING_AUTO_REGISTER` |
-| Compose only | Host port mapping | `PUBLIC_PORT`, `CONTROL_PORT` |
 
 `MATCHMAKING_ENABLED` is accepted as a legacy alias for `MATCHMAKING_AUTO_REGISTER` on first seed.
 
@@ -62,7 +63,7 @@ set +a
 
 Windows PowerShell: set the same variables in the process environment, then run `target\release\game_relay_server.exe`.
 
-Open Admin at `http://127.0.0.1:9000/admin` unless you changed `CONTROL_LISTEN_ADDR` or `CONTROL_PORT`.
+Open Admin at `http://127.0.0.1:9000/admin` unless you changed `CONTROL_PORT`.
 
 ### Direct-only
 
@@ -79,7 +80,7 @@ Matchmaking URL and key variables can stay empty until you register from Admin. 
 
 Before Register, set:
 
-- `CLIENT_HOST` and `CLIENT_PORT` to the address game clients use
+- `CLIENT_HOST` (and `CLIENT_PORT` if it differs from `HTTP_PORT`) to the address game clients use
 - `CONTROL_URL` to the origin Matchmaking will call (usually an internal TLS proxy in front of the control listener)
 - The four `MM_SERVERS_*_URL` values, copied in full from Matchmaking Admin
 - `MM_REGISTRATION_KEY` (`mm_reg_` plus 43 characters)
@@ -107,7 +108,7 @@ docker compose up -d --build
 docker compose stop
 ```
 
-[`docker-compose.yml`](../docker-compose.yml) builds the image, mounts volume `relay-data` at `/data`, publishes `PUBLIC_PORT`, `CONTROL_PORT`, TCP port `7777`, and UDP port `7779`, and uses `SHUTDOWN_GRACE_SEC` as `stop_grace_period`.
+[`docker-compose.yml`](../docker-compose.yml) builds the image, mounts volume `relay-data` at `/data`, publishes `HTTP_PORT`, `CONTROL_PORT`, TCP port `7777`, and UDP port `7779`, and uses `SHUTDOWN_GRACE_SEC` as `stop_grace_period`.
 
 Set `CLIENT_HOST` and `CLIENT_PORT` to the address clients use on the host or public proxy, not the container bind address.
 
@@ -173,7 +174,7 @@ Lifecycle commands return `409` / `SERVER_BUSY` if a registration task is still 
 | Symptom | Check |
 | --- | --- |
 | Process exits at start | Logs name the invalid or missing variable. First boot needs root username and password. |
-| `Could not bind PUBLIC_LISTEN_ADDR` or `CONTROL_LISTEN_ADDR` | Port already in use, or the address is not local. |
+| `Could not bind HTTP_PORT` or `CONTROL_PORT` | Port already in use, or the address is not local. |
 | Admin page does not load | Control listener, `CONTROL_PORT` mapping, and firewall. |
 | Direct create returns `DIRECT_ROOMS_DISABLED` | Admin flag `DIRECT_ROOMS_ENABLED`. |
 | Clients cannot open `/ws` | Public port, `CLIENT_PORT`, `WS_ALLOWED_ORIGINS`, and `relay.v1`. |

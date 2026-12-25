@@ -10,13 +10,12 @@ use std::{
 };
 
 use bytes::Bytes;
-use tokio::{
-    net::UdpSocket,
-    sync::{Semaphore, mpsc},
-    time::sleep,
-};
+use tokio::{net::UdpSocket, sync::mpsc, time::sleep};
 
-use crate::transport::{kcp_session, run_peer};
+use crate::{
+    config::KcpSettings,
+    transport::{kcp_session, run_peer},
+};
 
 use super::{PublicState, Relay};
 
@@ -42,23 +41,26 @@ struct Endpoint {
     state: Arc<PublicState>,
     socket: Arc<UdpSocket>,
     sessions: Sessions,
-    /// UDP sources can be forged, so KCP may not take every connection slot.
-    slots: Arc<Semaphore>,
+    settings: KcpSettings,
 }
 
 impl Relay {
-    /// Serves KCP peers in the same rooms and connection limit as WebSocket peers.
+    /// Serves KCP peers in the same rooms as WebSocket peers.
     pub fn serve_kcp(
         &self,
         socket: UdpSocket,
     ) -> impl Future<Output = io::Result<()>> + Send + 'static + use<> {
-        let endpoint = Endpoint {
-            slots: Arc::new(Semaphore::new((self.0.startup.max_connections / 2).max(1))),
+        // Without KCP settings there is nothing to serve.
+        let endpoint = self.0.startup.kcp.map(|settings| Endpoint {
+            settings,
             state: Arc::clone(&self.0),
             socket: Arc::new(socket),
             sessions: Sessions::default(),
-        };
+        });
         async move {
+            let Some(endpoint) = endpoint else {
+                return Err(io::Error::other("KCP is disabled"));
+            };
             let mut buffer = vec![0; usize::from(u16::MAX)];
             loop {
                 match endpoint.socket.recv_from(&mut buffer).await {
@@ -92,24 +94,22 @@ impl Endpoint {
         let Some(generation) = self.generation() else {
             return;
         };
-        let Ok(slot) = Arc::clone(&self.slots).try_acquire_owned() else {
+        let Ok(permit) = Arc::clone(&self.state.kcp_slots).try_acquire_owned() else {
             return;
         };
-        let Ok(permit) = Arc::clone(&self.state.connections).try_acquire_owned() else {
-            return;
-        };
-        let (sender, datagrams) = mpsc::channel(256);
+        let (sender, datagrams) = mpsc::channel(self.settings.datagram_queue_size);
         let _ = sender.try_send(data);
         sessions.insert(key, sender);
         drop(sessions);
 
-        let limits = self.state.session_limits();
+        let limits = self.state.session_limits(self.settings.connection);
         let (transport, driver) = kcp_session(
             Arc::clone(&self.socket),
             peer,
             key.1,
             datagrams,
             limits.max_packet_size,
+            self.settings,
         );
         let route = Route {
             sessions: Arc::clone(&self.sessions),
@@ -117,7 +117,7 @@ impl Endpoint {
         };
         let state = Arc::clone(&self.state);
         tokio::spawn(async move {
-            let _held = (slot, permit, route);
+            let _held = (permit, route);
             tokio::join!(
                 driver.run(),
                 run_peer(transport, limits, &state.rooms, generation)

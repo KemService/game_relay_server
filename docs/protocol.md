@@ -2,7 +2,7 @@
 
 This document is the wire reference for game clients. For the integration flow, see [client.md](client.md).
 
-Clients use WebSocket binary frames, raw TCP when the operator sets `ENABLE_TCP=true`, or KCP over UDP with `ENABLE_KCP=true`. All share rooms, opcodes, and limits.
+Clients use WebSocket binary frames (unless the operator sets `ENABLE_WEB_SOCKET=false`), raw TCP when the operator sets `ENABLE_TCP=true`, or KCP over UDP with `ENABLE_KCP=true`. All share rooms, opcodes, and limits.
 
 ## Transport
 
@@ -16,7 +16,7 @@ Every Relay frame is one WebSocket binary message, one TCP message body, or one 
 
 ## TCP transport
 
-The TCP listener (`TCP_LISTEN_ADDR`, default port `7777`) has no handshake and no TLS. The protocol version is `relay.v1`. Every message is a length followed by that many bytes:
+The TCP listener (`TCP_PORT`, default `7777`) has no handshake and no TLS. The protocol version is `relay.v1`. Every message is a length followed by that many bytes:
 
 ```text
 offset  size    field
@@ -31,15 +31,15 @@ offset  size    field
 | `3` or more | One Relay frame, as in [Frame layout](#frame-layout) | Binary message |
 | `1` | `INVALID_FRAME` | |
 
-- The server sends a keepalive every `WS_PING_INTERVAL_SEC`. The client must send traffic (a keepalive or `PING`) within `WS_IDLE_TIMEOUT_SEC`.
+- The server sends a keepalive every `TCP_PING_INTERVAL_SEC`. The client must send traffic (a keepalive or `PING`) within `TCP_IDLE_TIMEOUT_SEC`.
 - A client that sends close code `1000` leaves permanently. A connection that drops without it keeps the slot for reconnect.
 - Where this document says the server closes with a code, over TCP it sends the 2-byte close message and then closes the socket.
 - A `length` above the packet limit is `PACKET_TOO_LARGE` and closes the connection.
-- A connection is closed without any message when the server is stopped or at `MAX_CONNECTIONS`.
+- A connection is closed without any message when the server is stopped or at `TCP_MAX_CONNECTIONS`.
 
 ## KCP transport
 
-The KCP listener (`KCP_LISTEN_ADDR`, UDP, default port `7779`) speaks plain [KCP](https://github.com/skywind3000/kcp): no extra header, handshake, or encryption. The protocol version is `relay.v1`.
+The KCP listener (`KCP_PORT`, UDP, default `7779`) speaks plain [KCP](https://github.com/skywind3000/kcp): no extra header, handshake, or encryption. The protocol version is `relay.v1`.
 
 - The client picks a `conv` (use a random non-zero `u32`) and sends its authentication command as the first message. The session is identified by source address and `conv`.
 - Use message mode (`stream = 0`). Each KCP message is one of:
@@ -51,9 +51,9 @@ The KCP listener (`KCP_LISTEN_ADDR`, UDP, default port `7779`) speaks plain [KCP
 | `3` or more | One Relay frame |
 
 - Keepalive, close, and packet-limit rules are those of [TCP transport](#tcp-transport), with the 1-byte keepalive.
-- The server uses MTU 1400, windows of 128, and no-delay mode (`nodelay=1, interval=10, resend=2, nc=1`). Clients should match it, and must keep calling `ikcp_update`.
-- A message is at most 127 fragments, so `MAX_PACKET_SIZE_BYTES` cannot exceed 174752 while KCP is enabled.
-- KCP sessions use at most half of `MAX_CONNECTIONS`. Datagrams that cannot open a session are ignored.
+- By default the server uses MTU 1400, windows of 128, and no-delay mode (`nodelay=1, interval=10, resend=2, nc=1`). The operator can change these with `KCP_MTU`, `KCP_WINDOW`, `KCP_NODELAY`, `KCP_INTERVAL_MS`, `KCP_FAST_RESEND` and `KCP_CONGESTION_CONTROL`. Clients should match, and must keep calling `ikcp_update`.
+- A message is at most 127 fragments, so `MAX_PACKET_SIZE_BYTES` cannot exceed `127 * (KCP_MTU - 24)` while KCP is enabled (174752 with the default MTU).
+- KCP sessions use at most `KCP_MAX_CONNECTIONS` (default 2500), with their own `KCP_PING_INTERVAL_SEC` and `KCP_IDLE_TIMEOUT_SEC`. Datagrams that cannot open a session are ignored.
 
 ## Frame layout
 

@@ -174,3 +174,52 @@ fn auto_register_without_connection_settings_stays_unregistered() {
     );
     assert!(accept_headers.starts_with("HTTP/1.1 404 "));
 }
+
+#[test]
+fn invalid_transport_settings_stop_startup() {
+    let cases: [&[(&str, &str)]; 3] = [
+        &[("ENABLE_WEB_SOCKET", "false")],
+        &[("ENABLE_KCP", "true"), ("KCP_MTU", "49")],
+        // 65536-byte packets do not fit in 127 fragments of a 500-byte MTU.
+        &[("ENABLE_KCP", "true"), ("KCP_MTU", "500")],
+    ];
+    for (variables, field) in
+        cases
+            .into_iter()
+            .zip(["ENABLE_WEB_SOCKET", "KCP_MTU", "MAX_PACKET_SIZE_BYTES"])
+    {
+        let data = tempdir().expect("create test state directory");
+        let output = relay(data.path())
+            .envs(variables.iter().copied())
+            .output()
+            .expect("start Relay with invalid transport settings");
+
+        assert_eq!(output.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&output.stderr).contains(field));
+    }
+}
+
+#[test]
+fn client_port_follows_the_http_port() {
+    let data = tempdir().expect("create test state directory");
+    let server = RunningRelay::start(&mut relay(data.path()));
+    assert_eq!(
+        server.get("/api/protocols")["data"]["protocols"][0]["port"],
+        server.address.port()
+    );
+}
+
+#[test]
+fn removed_variables_stop_startup() {
+    let data = tempdir().expect("create test state directory");
+    let output = relay(data.path())
+        .env("CONTROL_LISTEN_ADDR", "127.0.0.1:9000")
+        .output()
+        .expect("start Relay with a removed variable");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr).trim_end(),
+        "[ERROR] CONTROL_LISTEN_ADDR was removed. Use CONTROL_BIND_ADDR and CONTROL_PORT."
+    );
+}

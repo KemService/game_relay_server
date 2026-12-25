@@ -1,34 +1,28 @@
-use std::{
-    net::{Ipv4Addr, SocketAddr, TcpListener},
-    path::Path,
-    time::Duration,
-};
+use std::{net::SocketAddr, path::Path, time::Duration};
 
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    time::timeout,
+    time::{sleep, timeout},
 };
 use tokio_tungstenite::tungstenite::Message;
 
 use super::support::{
-    RunningRelay, command, connect_ws, direct_reply, next_message, post_direct, relay, ws_command,
+    Extra, RunningRelay, command, connect_ws, direct_reply, next_message, post_direct, relay,
+    ws_command,
 };
 
 fn start(data: &Path) -> (RunningRelay, SocketAddr) {
-    let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve TCP port");
-    let address = reservation.local_addr().expect("read TCP address");
-    drop(reservation);
-    let server = RunningRelay::start(
+    RunningRelay::start_with(
         relay(data)
             .env("ENABLE_TCP", "true")
-            .env("TCP_LISTEN_ADDR", address.to_string())
+            .env("TCP_PING_INTERVAL_SEC", "1")
             .env("WS_PING_INTERVAL_SEC", "1")
             .env("RECONNECT_GRACE_SEC", "5"),
-    );
-    (server, address)
+        Extra::Tcp("TCP_PORT"),
+    )
 }
 
 async fn connect(address: SocketAddr) -> TcpStream {
@@ -159,15 +153,27 @@ async fn dropped_tcp_peer_can_reconnect() {
     let joined = read_json(&mut master, 0x06).await;
     drop(master);
 
-    let mut again = connect(address).await;
+    // The slot is free only once the server has seen the socket close. Until
+    // then RECONNECT is refused and leaves the token usable.
     let token = &joined["data"]["reconnect_token"];
-    send(
-        &mut again,
-        ws_command(0x04, 2, json!({"reconnect_token":token})),
-    )
-    .await;
-    let reply = read_json(&mut again, 0x06).await;
-    assert_eq!(reply["success"], true);
+    let (_again, reply) = timeout(Duration::from_secs(3), async {
+        loop {
+            let mut again = connect(address).await;
+            send(
+                &mut again,
+                ws_command(0x04, 2, json!({"reconnect_token":token})),
+            )
+            .await;
+            let reply = read_json(&mut again, 0x06).await;
+            if reply["success"] == true {
+                break (again, reply);
+            }
+            assert_eq!(reply["error_code"], "INVALID_TOKEN");
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("reconnect before deadline");
     assert_eq!(reply["data"]["peer_id"], joined["data"]["peer_id"]);
 }
 
@@ -196,4 +202,57 @@ async fn bad_tcp_messages_are_rejected() {
     let reply = read_json(&mut unauthenticated, 0x06).await;
     assert_eq!(reply["error_code"], "NOT_AUTHENTICATED");
     expect_close(&mut unauthenticated, 1008).await;
+}
+
+#[tokio::test]
+async fn disabled_websocket_is_neither_served_nor_advertised() {
+    let data = tempdir().expect("temporary data directory");
+    let (server, address) = RunningRelay::start_with(
+        relay(data.path())
+            .env("ENABLE_WEB_SOCKET", "false")
+            .env("ENABLE_TCP", "true"),
+        Extra::Tcp("TCP_PORT"),
+    );
+    let client = reqwest::Client::new();
+
+    let upgrade = client
+        .get(format!("http://{}/ws", server.address))
+        .send()
+        .await
+        .expect("request /ws");
+    assert_eq!(upgrade.status(), reqwest::StatusCode::NOT_FOUND);
+    let discovery: Value = client
+        .get(format!("http://{}/api/protocols", server.address))
+        .send()
+        .await
+        .expect("request discovery")
+        .json()
+        .await
+        .expect("discovery JSON");
+    let names: Vec<_> = discovery["data"]["protocols"]
+        .as_array()
+        .expect("protocol list")
+        .iter()
+        .map(|protocol| &protocol["name"])
+        .collect();
+    assert_eq!(names, [&json!("tcp")]);
+    connect(address).await;
+}
+
+#[tokio::test]
+async fn a_full_transport_does_not_block_another() {
+    let data = tempdir().expect("create test state directory");
+    let (server, address) = RunningRelay::start_with(
+        relay(data.path())
+            .env("ENABLE_TCP", "true")
+            .env("TCP_MAX_CONNECTIONS", "1"),
+        Extra::Tcp("TCP_PORT"),
+    );
+
+    let _first = connect(address).await;
+    let mut second = connect(address).await;
+    assert_eq!(read(&mut second).await, None);
+    connect_ws(&server, Some("relay.v1"), None)
+        .await
+        .expect("WebSocket still accepts");
 }

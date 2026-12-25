@@ -19,6 +19,10 @@ pub(super) async fn websocket(
     headers: HeaderMap,
     upgrade: Result<WebSocketUpgrade, WebSocketUpgradeRejection>,
 ) -> Response {
+    // The route is only registered while WebSocket is enabled.
+    let Some(settings) = &state.startup.websocket else {
+        return error(StatusCode::NOT_FOUND, ErrorCode::InvalidRequest);
+    };
     let generation = {
         let lifecycle = state
             .lifecycle
@@ -39,21 +43,22 @@ pub(super) async fn websocket(
     if upgrade.selected_protocol().is_none() {
         return error(StatusCode::BAD_REQUEST, ErrorCode::UnsupportedVersion);
     }
-    if !origin_allowed(&headers, &state.startup.ws_allowed_origins) {
+    if !origin_allowed(&headers, &settings.allowed_origins) {
         return error(StatusCode::FORBIDDEN, ErrorCode::InvalidRequest);
     }
-    let Ok(permit) = Arc::clone(&state.connections).try_acquire_owned() else {
+    let Ok(permit) = Arc::clone(&state.websocket_slots).try_acquire_owned() else {
         return error(
             StatusCode::SERVICE_UNAVAILABLE,
             ErrorCode::ServiceUnavailable,
         );
     };
-    let limits = state.session_limits();
+    let limits = state.session_limits(settings.connection);
     let max = limits.max_packet_size;
+    let read_buffer_bytes = settings.read_buffer_bytes;
     upgrade
         .max_message_size(max)
         .max_frame_size(max)
-        .read_buffer_size(4096)
+        .read_buffer_size(read_buffer_bytes)
         .write_buffer_size(0)
         .max_write_buffer_size(max.max(125).saturating_add(14))
         .on_upgrade(move |socket| async move {

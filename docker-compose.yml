@@ -5,16 +5,15 @@ services:
       - .env
     environment:
       DATA_DIR: /data
-      PUBLIC_LISTEN_ADDR: "0.0.0.0:7778"
-      CONTROL_LISTEN_ADDR: "0.0.0.0:9000"
-      TCP_LISTEN_ADDR: "0.0.0.0:7777"
-      KCP_LISTEN_ADDR: "0.0.0.0:7779"
+      # Inside the container every listener must accept the published ports.
+      BIND_ADDR: "0.0.0.0"
+      CONTROL_BIND_ADDR: "0.0.0.0"
     ports:
-      - "${PUBLIC_PORT:-7778}:7778"
-      - "${CONTROL_PORT:-9000}:9000"
-      # Same port on both sides: discovery advertises the listen port. Unused unless enabled.
-      - "7777:7777"
-      - "7779:7779/udp"
+      - "${HTTP_PORT:-7778}:${HTTP_PORT:-7778}"
+      - "${CONTROL_PORT:-9000}:${CONTROL_PORT:-9000}"
+      # Unused unless the transport is enabled.
+      - "${TCP_PORT:-7777}:${TCP_PORT:-7777}"
+      - "${KCP_PORT:-7779}:${KCP_PORT:-7779}/udp"
     volumes:
       - relay-data:/data
     stop_grace_period: "${SHUTDOWN_GRACE_SEC:-10}s"

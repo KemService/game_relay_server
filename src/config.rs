@@ -6,7 +6,8 @@ use std::fmt;
 
 pub use admin::AdminConfig;
 pub use startup::{
-    AllowedOrigins, MasterDisconnectPolicy, MatchmakingConfig, MatchmakingSettings, StartupConfig,
+    AllowedOrigins, ConnectionLimits, KcpSettings, MasterDisconnectPolicy, MatchmakingConfig,
+    MatchmakingSettings, MatchmakingUpdate, StartupConfig, TcpSettings, WebSocketSettings,
     connection_fields_changed, validate_matchmaking_patch,
 };
 pub use state::{
@@ -23,6 +24,8 @@ pub struct Config {
 pub enum ConfigError {
     Invalid(&'static str),
     Missing(&'static str),
+    /// An old variable name, with what replaces it.
+    Removed(&'static str, &'static str),
     Stored(StoreError),
 }
 
@@ -41,6 +44,9 @@ impl fmt::Display for ConfigError {
             }
             Self::Missing(name) => {
                 write!(formatter, "{name} is required.")
+            }
+            Self::Removed(name, replacement) => {
+                write!(formatter, "{name} was removed. Use {replacement}.")
             }
             Self::Stored(error) => error.fmt(formatter),
         }

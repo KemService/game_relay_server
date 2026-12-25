@@ -8,7 +8,7 @@ Admin is served on the **control** listener, not the public game port. Default U
 http://127.0.0.1:9000/admin
 ```
 
-Use the host and port that match `CONTROL_LISTEN_ADDR` or the published `CONTROL_PORT`. Put this listener on a trusted network. Do not expose it as a public game endpoint.
+Use the host and port that match `CONTROL_PORT`. Put this listener on a trusted network. Do not expose it as a public game endpoint.
 
 ## Sign in
 
@@ -95,7 +95,7 @@ Drain and resume persist across restarts. Stop and reset succeed only when the r
 
 `view` users can read these values. `edit` and root can save them. Existing rooms keep the limits copied at allocation time. New rooms and new WebSocket authentications use the updated values.
 
-These settings are **not** on this page and need a process restart after an environment change: listen addresses, `CLIENT_HOST`, `CLIENT_PORT`, `CONTROL_URL`, packet and queue limits, ping/idle timeouts, `RECONNECT_GRACE_SEC`, `MASTER_JOIN_TIMEOUT_SEC`, `WS_ALLOWED_ORIGINS`, `PUBLIC_WS_SECURE`, `DATA_DIR`, and `MM_CA_CERT_PATH`.
+These settings are **not** on this page and need a process restart after an environment change: listen addresses, `CLIENT_HOST`, `CLIENT_PORT`, `CONTROL_URL`, packet and queue limits, ping/idle timeouts, `RECONNECT_GRACE_SEC`, `MASTER_JOIN_TIMEOUT_SEC`, the transport settings (`ENABLE_WEB_SOCKET`, `ENABLE_TCP`, `ENABLE_KCP`, `WS_*`, `TCP_*`, `KCP_*`), `PUBLIC_WS_SECURE`, `DATA_DIR`, and `MM_CA_CERT_PATH`.
 
 ## Matchmaking
 

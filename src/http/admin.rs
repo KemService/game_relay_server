@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{
     AccountError, AccountStatus, AdminAccount, AdminPermission, AdminSession, MatchmakingStatus,
-    SESSION_TTL_SECS, connection_fields_changed, validate_matchmaking_patch,
+    MatchmakingUpdate, SESSION_TTL_SECS, connection_fields_changed, validate_matchmaking_patch,
 };
 
 use super::lifecycle::RegisterMode;
@@ -459,16 +459,16 @@ async fn patch_matchmaking(
         return response;
     }
     let current = state.matchmaking_settings();
-    let next = match validate_matchmaking_patch(
-        &current,
-        body.auto_register,
-        body.region.map(Some),
-        body.servers_register_url,
-        body.servers_online_url,
-        body.servers_offline_url,
-        body.servers_deregister_url,
-        body.registration_key,
-    ) {
+    let update = MatchmakingUpdate {
+        auto_register: body.auto_register,
+        region: body.region.map(Some),
+        servers_register_url: body.servers_register_url,
+        servers_online_url: body.servers_online_url,
+        servers_offline_url: body.servers_offline_url,
+        servers_deregister_url: body.servers_deregister_url,
+        registration_key: body.registration_key,
+    };
+    let next = match validate_matchmaking_patch(&current, update) {
         Ok(next) => next,
         Err(_) => {
             return api_error(

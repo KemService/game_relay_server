@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
+use tokio::sync::Semaphore;
 use url::{Host, Url};
 
 use crate::logging::Level;
@@ -15,15 +16,13 @@ pub struct StartupConfig {
     pub data_dir: PathBuf,
     pub shutdown_grace: Duration,
     pub public_listen_addr: SocketAddr,
-    pub public_port: u16,
+    /// `None` when `ENABLE_WEB_SOCKET` is false.
+    pub websocket: Option<WebSocketSettings>,
     /// `None` unless `ENABLE_TCP` is set.
-    pub tcp_listen_addr: Option<SocketAddr>,
-    /// UDP address, `None` unless `ENABLE_KCP` is set.
-    pub kcp_listen_addr: Option<SocketAddr>,
+    pub tcp: Option<TcpSettings>,
+    /// `None` unless `ENABLE_KCP` is set.
+    pub kcp: Option<KcpSettings>,
     pub control_listen_addr: SocketAddr,
-    pub ws_allowed_origins: AllowedOrigins,
-    pub public_ws_secure: bool,
-    pub max_connections: usize,
     pub client_host: Option<String>,
     pub client_port: u16,
     pub matchmaking_ca_cert: Option<PathBuf>,
@@ -38,8 +37,57 @@ pub struct StartupConfig {
     pub max_protocol_violations: u32,
     pub peer_outbound_queue_size: usize,
     pub room_inbox_size: usize,
-    pub ws_ping_interval: Duration,
-    pub ws_idle_timeout: Duration,
+}
+
+/// Connection budget and keepalive timers, set separately for every transport.
+#[derive(Clone, Copy)]
+pub struct ConnectionLimits {
+    pub max_connections: usize,
+    pub ping_interval: Duration,
+    pub idle_timeout: Duration,
+}
+
+pub struct WebSocketSettings {
+    pub connection: ConnectionLimits,
+    pub allowed_origins: AllowedOrigins,
+    pub public_secure: bool,
+    pub read_buffer_bytes: usize,
+}
+
+#[derive(Clone, Copy)]
+pub struct TcpSettings {
+    pub listen_addr: SocketAddr,
+    pub connection: ConnectionLimits,
+    pub nodelay: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct KcpSettings {
+    /// UDP address.
+    pub listen_addr: SocketAddr,
+    pub connection: ConnectionLimits,
+    pub mtu: usize,
+    pub window: u16,
+    pub nodelay: bool,
+    pub interval_ms: i32,
+    pub fast_resend: i32,
+    pub congestion_control: bool,
+    /// Unacknowledged segments after which the Relay stops accepting new output.
+    pub max_unsent: usize,
+    /// Received messages a session may fall behind by before it is dropped.
+    pub max_backlog: usize,
+    /// Byte allowance for that backlog; four maximum packets if that is larger.
+    pub backlog_min_bytes: usize,
+    /// How long a finished session keeps retransmitting its last messages.
+    pub linger: Duration,
+    pub datagram_queue_size: usize,
+}
+
+impl KcpSettings {
+    /// KCP accepts at most 127 fragments per message.
+    pub fn max_message_size(&self) -> usize {
+        127 * (self.mtu - ::kcp::KCP_OVERHEAD)
+    }
 }
 
 pub enum AllowedOrigins {
@@ -89,6 +137,14 @@ impl StartupConfig {
             Some(path) if !path.trim().is_empty() => PathBuf::from(path),
             Some(_) => return Err(ConfigError::Invalid("DATA_DIR")),
         };
+        reject_removed()?;
+        let bind_ip = bind_ip("BIND_ADDR", IpAddr::V4(Ipv4Addr::UNSPECIFIED))?;
+        let http_port = nonzero("HTTP_PORT", 7778)?;
+        // Only differs from the listen port behind a proxy or port mapping.
+        let client_port = match optional("CLIENT_PORT")? {
+            Some(_) => nonzero("CLIENT_PORT", http_port)?,
+            None => http_port,
+        };
         let client_host = optional("CLIENT_HOST")?;
         if client_host.as_deref().is_some_and(|host| {
             host.len() > 255 || (host.parse::<IpAddr>().is_err() && Host::parse(host).is_err())
@@ -114,32 +170,39 @@ impl StartupConfig {
             _ => return Err(ConfigError::Invalid("MASTER_DISCONNECT_POLICY")),
         };
 
-        let tcp_listen_addr = if parsed("ENABLE_TCP", false)? {
-            Some(listen_addr("TCP_LISTEN_ADDR", 7777)?)
+        let websocket = if parsed("ENABLE_WEB_SOCKET", true)? {
+            Some(WebSocketSettings::from_env()?)
         } else {
             None
         };
-
-        let kcp_listen_addr = if parsed("ENABLE_KCP", false)? {
-            Some(listen_addr("KCP_LISTEN_ADDR", 7779)?)
+        let tcp = if parsed("ENABLE_TCP", false)? {
+            Some(TcpSettings::from_env(bind_ip)?)
         } else {
             None
         };
+        let kcp = if parsed("ENABLE_KCP", false)? {
+            Some(KcpSettings::from_env(bind_ip)?)
+        } else {
+            None
+        };
+        if websocket.is_none() && tcp.is_none() && kcp.is_none() {
+            return Err(ConfigError::Invalid("ENABLE_WEB_SOCKET"));
+        }
 
         Ok(Self {
             log_level,
             data_dir,
             shutdown_grace: timeout("SHUTDOWN_GRACE_SEC", 10)?,
-            public_listen_addr: listen_addr("PUBLIC_LISTEN_ADDR", 7778)?,
-            public_port: nonzero("PUBLIC_PORT", 7778)?,
-            tcp_listen_addr,
-            kcp_listen_addr,
-            control_listen_addr: listen_addr("CONTROL_LISTEN_ADDR", 9000)?,
-            ws_allowed_origins: allowed_origins()?,
-            public_ws_secure: parsed("PUBLIC_WS_SECURE", false)?,
-            max_connections: nonzero("MAX_CONNECTIONS", 5000)?,
+            public_listen_addr: SocketAddr::new(bind_ip, http_port),
+            websocket,
+            tcp,
+            kcp,
+            control_listen_addr: SocketAddr::new(
+                self::bind_ip("CONTROL_BIND_ADDR", bind_ip)?,
+                nonzero("CONTROL_PORT", 9000)?,
+            ),
             client_host,
-            client_port: nonzero("CLIENT_PORT", 7778)?,
+            client_port,
             matchmaking_ca_cert,
             register_retry_max,
             master_join_timeout: timeout("MASTER_JOIN_TIMEOUT_SEC", 10)?,
@@ -152,8 +215,65 @@ impl StartupConfig {
             max_protocol_violations: nonzero("MAX_PROTOCOL_VIOLATIONS", 5)?,
             peer_outbound_queue_size: nonzero("PEER_OUTBOUND_QUEUE_SIZE", 256)?,
             room_inbox_size: nonzero("ROOM_INBOX_SIZE", 1024)?,
-            ws_ping_interval: timeout("WS_PING_INTERVAL_SEC", 15)?,
-            ws_idle_timeout: timeout("WS_IDLE_TIMEOUT_SEC", 45)?,
+        })
+    }
+}
+
+impl WebSocketSettings {
+    fn from_env() -> Result<Self, ConfigError> {
+        Ok(Self {
+            connection: connection_limits(
+                "WS_MAX_CONNECTIONS",
+                5000,
+                "WS_PING_INTERVAL_SEC",
+                "WS_IDLE_TIMEOUT_SEC",
+            )?,
+            allowed_origins: allowed_origins()?,
+            public_secure: parsed("PUBLIC_WS_SECURE", false)?,
+            // Allocated per connection, so an absurd value would abort the process.
+            read_buffer_bytes: ranged("WS_READ_BUFFER_BYTES", 4096, 1, 16 * 1024 * 1024)?,
+        })
+    }
+}
+
+impl TcpSettings {
+    fn from_env(bind_ip: IpAddr) -> Result<Self, ConfigError> {
+        Ok(Self {
+            listen_addr: SocketAddr::new(bind_ip, nonzero("TCP_PORT", 7777)?),
+            connection: connection_limits(
+                "TCP_MAX_CONNECTIONS",
+                5000,
+                "TCP_PING_INTERVAL_SEC",
+                "TCP_IDLE_TIMEOUT_SEC",
+            )?,
+            nodelay: parsed("TCP_NODELAY", true)?,
+        })
+    }
+}
+
+impl KcpSettings {
+    fn from_env(bind_ip: IpAddr) -> Result<Self, ConfigError> {
+        Ok(Self {
+            listen_addr: SocketAddr::new(bind_ip, nonzero("KCP_PORT", 7779)?),
+            // Lower than the others by default: UDP sources can be forged.
+            connection: connection_limits(
+                "KCP_MAX_CONNECTIONS",
+                2500,
+                "KCP_PING_INTERVAL_SEC",
+                "KCP_IDLE_TIMEOUT_SEC",
+            )?,
+            // The bounds of MTU, window and interval are those of the KCP library and UDP.
+            mtu: ranged("KCP_MTU", 1400, 50, 65507)?,
+            window: ranged("KCP_WINDOW", 128, 128, u16::MAX)?,
+            nodelay: parsed("KCP_NODELAY", true)?,
+            interval_ms: ranged("KCP_INTERVAL_MS", 10, 10, 5000)?,
+            fast_resend: ranged("KCP_FAST_RESEND", 2, 0, i32::MAX)?,
+            congestion_control: parsed("KCP_CONGESTION_CONTROL", false)?,
+            max_unsent: nonzero("KCP_MAX_UNSENT", 256)?,
+            max_backlog: nonzero("KCP_MAX_BACKLOG", 512)?,
+            backlog_min_bytes: nonzero("KCP_BACKLOG_MIN_BYTES", 256 * 1024)?,
+            linger: Duration::from_millis(u64::from(parsed::<u32>("KCP_LINGER_MS", 1000)?)),
+            datagram_queue_size: ranged("KCP_DATAGRAM_QUEUE_SIZE", 256, 1, Semaphore::MAX_PERMITS)?,
         })
     }
 }
@@ -273,16 +393,30 @@ impl MatchmakingConfig {
     }
 }
 
+/// Requested changes to the Matchmaking settings; `None` keeps a value.
+pub struct MatchmakingUpdate {
+    pub auto_register: Option<bool>,
+    pub region: Option<Option<String>>,
+    pub servers_register_url: Option<String>,
+    pub servers_online_url: Option<String>,
+    pub servers_offline_url: Option<String>,
+    pub servers_deregister_url: Option<String>,
+    pub registration_key: Option<String>,
+}
+
 pub fn validate_matchmaking_patch(
     current: &MatchmakingSettings,
-    auto_register: Option<bool>,
-    region: Option<Option<String>>,
-    servers_register_url: Option<String>,
-    servers_online_url: Option<String>,
-    servers_offline_url: Option<String>,
-    servers_deregister_url: Option<String>,
-    registration_key: Option<String>,
+    update: MatchmakingUpdate,
 ) -> Result<MatchmakingSettings, ConfigError> {
+    let MatchmakingUpdate {
+        auto_register,
+        region,
+        servers_register_url,
+        servers_online_url,
+        servers_offline_url,
+        servers_deregister_url,
+        registration_key,
+    } = update;
     let mut next = current.clone();
     if let Some(auto_register) = auto_register {
         next.auto_register = auto_register;
@@ -429,12 +563,61 @@ fn nonzero<T: FromStr + Default + PartialEq>(
     Ok(number)
 }
 
-fn listen_addr(name: &'static str, port: u16) -> Result<SocketAddr, ConfigError> {
-    let addr = parsed(name, SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))?;
-    if addr.port() == 0 {
+fn ranged<T: FromStr + PartialOrd>(
+    name: &'static str,
+    default: T,
+    min: T,
+    max: T,
+) -> Result<T, ConfigError> {
+    let number = parsed(name, default)?;
+    if number < min || number > max {
         return Err(ConfigError::Invalid(name));
     }
-    Ok(addr)
+    Ok(number)
+}
+
+/// An unset or empty value means `default`.
+fn bind_ip(name: &'static str, default: IpAddr) -> Result<IpAddr, ConfigError> {
+    match optional(name)? {
+        Some(value) => value.parse().map_err(|_| ConfigError::Invalid(name)),
+        None => Ok(default),
+    }
+}
+
+/// Old names fail loudly: silently ignoring a listen address could expose Admin.
+fn reject_removed() -> Result<(), ConfigError> {
+    const REMOVED: [(&str, &str); 7] = [
+        ("PUBLIC_LISTEN_ADDR", "BIND_ADDR and HTTP_PORT"),
+        ("PUBLIC_PORT", "HTTP_PORT"),
+        ("CONTROL_LISTEN_ADDR", "CONTROL_BIND_ADDR and CONTROL_PORT"),
+        ("TCP_LISTEN_ADDR", "BIND_ADDR and TCP_PORT"),
+        ("KCP_LISTEN_ADDR", "BIND_ADDR and KCP_PORT"),
+        (
+            "MAX_CONNECTIONS",
+            "WS_MAX_CONNECTIONS, TCP_MAX_CONNECTIONS and KCP_MAX_CONNECTIONS",
+        ),
+        ("KCP_MAX_SESSIONS", "KCP_MAX_CONNECTIONS"),
+    ];
+    match REMOVED
+        .into_iter()
+        .find(|(name, _)| env::var_os(name).is_some())
+    {
+        Some((name, replacement)) => Err(ConfigError::Removed(name, replacement)),
+        None => Ok(()),
+    }
+}
+
+fn connection_limits(
+    max_name: &'static str,
+    max_default: usize,
+    ping_name: &'static str,
+    idle_name: &'static str,
+) -> Result<ConnectionLimits, ConfigError> {
+    Ok(ConnectionLimits {
+        max_connections: ranged(max_name, max_default, 1, Semaphore::MAX_PERMITS)?,
+        ping_interval: timeout(ping_name, 15)?,
+        idle_timeout: timeout(idle_name, 45)?,
+    })
 }
 
 fn timeout(name: &'static str, default_secs: u64) -> Result<Duration, ConfigError> {

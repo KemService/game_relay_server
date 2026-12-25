@@ -15,6 +15,7 @@ use super::{Transport, TransportError, TransportInput, TransportOutput};
 pub(crate) struct TcpTransport {
     pub stream: TcpStream,
     pub max_packet_size: usize,
+    pub nodelay: bool,
 }
 
 impl Transport for TcpTransport {
@@ -24,8 +25,8 @@ impl Transport for TcpTransport {
         impl Stream<Item = Result<TransportInput, TransportError>> + Send + Unpin,
         impl Sink<TransportOutput, Error = TransportError> + Send + Unpin,
     ) {
-        // Small gameplay packets must not wait for Nagle; failure only costs latency.
-        let _ = self.stream.set_nodelay(true);
+        // Without Nagle, small gameplay packets do not wait; failure only costs latency.
+        let _ = self.stream.set_nodelay(self.nodelay);
         let codec = LengthDelimitedCodec::builder()
             .max_frame_length(self.max_packet_size)
             .new_codec();

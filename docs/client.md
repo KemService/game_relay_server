@@ -45,7 +45,7 @@ Public HTTP lives on the same listener as WebSocket (default port `7778`).
 
 - `direct_rooms_enabled` follows the Admin flag `DIRECT_ROOMS_ENABLED`.
 - `matchmaking_enabled` is `true` only after this Relay is verified with Matchmaking.
-- `port` is `CLIENT_PORT`, the port clients should dial. It can differ from the process listen port when a proxy or Docker mapping is in front.
+- `port` is `CLIENT_PORT` (by default `HTTP_PORT`), the port clients should dial. It can differ from the process listen port when a proxy or Docker mapping is in front.
 - `secure: true` means clients should use `wss://` (`PUBLIC_WS_SECURE=true`).
 
 Build the WebSocket URL as `ws://<host>:<port>/ws` or `wss://…` from those fields. The host comes from your game backend or from the Matchmaking accept payload (`client_host` / `client_port`), not from this discovery document.
@@ -59,7 +59,7 @@ Build the WebSocket URL as `ws://<host>:<port>/ws` or `wss://…` from those fie
 
 Browser clients must send an allowed `Origin`. Native clients may omit `Origin`.
 
-If the handshake is rejected, the body uses the same JSON envelope as other public APIs. Missing or wrong subprotocol is HTTP `400` / `UNSUPPORTED_VERSION`. A disallowed Origin is HTTP `403` / `INVALID_REQUEST`. A stopped process or a process at `MAX_CONNECTIONS` is HTTP `503` / `SERVICE_UNAVAILABLE`.
+If the handshake is rejected, the body uses the same JSON envelope as other public APIs. Missing or wrong subprotocol is HTTP `400` / `UNSUPPORTED_VERSION`. A disallowed Origin is HTTP `403` / `INVALID_REQUEST`. A stopped process or a process at `WS_MAX_CONNECTIONS` is HTTP `503` / `SERVICE_UNAVAILABLE`.
 
 ### TCP
 
@@ -81,7 +81,7 @@ A TCP stream can split or merge messages, so read exactly 4 bytes, then exactly 
 
 When the operator enables KCP, `protocols` also lists `{ "name": "kcp", "port": 7779, ... }` (UDP).
 
-1. Create a KCP control block with a random non-zero `conv`, message mode, MTU 1400 or lower, and `nodelay(1, 10, 2, 1)`.
+1. Create a KCP control block with a random non-zero `conv`, message mode, MTU 1400 or lower, and `nodelay(1, 10, 2, 1)`. These are the server defaults; if the operator changed the `KCP_*` settings, match those.
 2. Send the authentication command as the first message; no length prefix is needed.
 3. Call `ikcp_update` on a timer (about every 10 ms) for as long as the session lives.
 4. Answer each 1-byte keepalive with a 1-byte message.

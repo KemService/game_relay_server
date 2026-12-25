@@ -57,8 +57,21 @@ impl Relay {
         };
         let close = async {
             futures_util::future::join_all(rooms.iter().map(|room| room.close_on_shutdown())).await;
-            if let Ok(count) = u32::try_from(state.startup.max_connections) {
-                let _ = state.connections.acquire_many(count).await;
+            // Every slot coming back means every session has ended.
+            let startup = &state.startup;
+            for (slots, limits) in [
+                (
+                    &state.websocket_slots,
+                    startup.websocket.as_ref().map(|ws| ws.connection),
+                ),
+                (&state.tcp_slots, startup.tcp.map(|tcp| tcp.connection)),
+                (&state.kcp_slots, startup.kcp.map(|kcp| kcp.connection)),
+            ] {
+                if let Some(limits) = limits
+                    && let Ok(count) = u32::try_from(limits.max_connections)
+                {
+                    let _ = slots.acquire_many(count).await;
+                }
             }
         };
         let unregister = async {

@@ -68,7 +68,7 @@ async fn websocket_limits_connections_and_releases_slots_on_auth_timeout() {
     let data = tempdir().expect("create test state directory");
     let server = RunningRelay::start(
         relay(data.path())
-            .env("MAX_CONNECTIONS", "1")
+            .env("WS_MAX_CONNECTIONS", "1")
             .env("AUTH_TIMEOUT_SEC", "1"),
     );
     let (mut socket, _) = connect_ws(&server, Some("relay.v1"), None)

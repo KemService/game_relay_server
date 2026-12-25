@@ -17,8 +17,8 @@ async fn main() -> ExitCode {
     let logger = Logger::new(config.startup.log_level);
     let address = config.startup.public_listen_addr;
     let control_address = config.startup.control_listen_addr;
-    let tcp_address = config.startup.tcp_listen_addr;
-    let kcp_address = config.startup.kcp_listen_addr;
+    let tcp_address = config.startup.tcp.map(|tcp| tcp.listen_addr);
+    let kcp_address = config.startup.kcp.map(|kcp| kcp.listen_addr);
     let grace = config.startup.shutdown_grace;
     let relay = match Relay::new(config) {
         Ok(relay) => relay,
@@ -29,19 +29,14 @@ async fn main() -> ExitCode {
     };
     let (public, control) = relay.routers();
     let Ok(control_listener) = TcpListener::bind(control_address).await else {
-        logger.log(Level::Error, "Could not bind CONTROL_LISTEN_ADDR.");
+        logger.log(Level::Error, "Could not bind CONTROL_PORT.");
         return ExitCode::FAILURE;
     };
-    let Ok(listener) = TcpListener::bind(address).await else {
-        logger.log(Level::Error, "Could not bind PUBLIC_LISTEN_ADDR.");
-        return ExitCode::FAILURE;
-    };
-
     let tcp_listener = match tcp_address {
         Some(address) => match TcpListener::bind(address).await {
             Ok(listener) => Some(listener),
             Err(_) => {
-                logger.log(Level::Error, "Could not bind TCP_LISTEN_ADDR.");
+                logger.log(Level::Error, "Could not bind TCP_PORT.");
                 return ExitCode::FAILURE;
             }
         },
@@ -52,11 +47,17 @@ async fn main() -> ExitCode {
         Some(address) => match UdpSocket::bind(address).await {
             Ok(socket) => Some(socket),
             Err(_) => {
-                logger.log(Level::Error, "Could not bind KCP_LISTEN_ADDR.");
+                logger.log(Level::Error, "Could not bind KCP_PORT.");
                 return ExitCode::FAILURE;
             }
         },
         None => None,
+    };
+
+    // Bound last: once public HTTP accepts, every game listener is bound too.
+    let Ok(listener) = TcpListener::bind(address).await else {
+        logger.log(Level::Error, "Could not bind HTTP_PORT.");
+        return ExitCode::FAILURE;
     };
 
     let mut listeners = tokio::task::JoinSet::new();

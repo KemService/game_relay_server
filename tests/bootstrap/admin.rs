@@ -616,6 +616,8 @@ fn deregister_clears_local_enrollment_when_matchmaking_is_unreachable() {
     let data = tempdir().expect("create test state directory");
     let secret = "A".repeat(43);
     seed_enrollment(data.path(), &"C".repeat(43), Some(&secret), true);
+    // Port 1 on loopback refuses at once. A made-up host name waits on DNS,
+    // which can take longer than the HTTP read timeout.
     let server = RunningRelay::start(
         relay(data.path())
             .env("MATCHMAKING_AUTO_REGISTER", "true")
@@ -623,19 +625,19 @@ fn deregister_clears_local_enrollment_when_matchmaking_is_unreachable() {
             .env("CONTROL_URL", "https://relay.example:9000")
             .env(
                 "MM_SERVERS_REGISTER_URL",
-                "https://matchmaking.example/api/internal/servers/register",
+                "https://127.0.0.1:1/api/internal/servers/register",
             )
             .env(
                 "MM_SERVERS_ONLINE_URL",
-                "https://matchmaking.example/api/internal/servers/online",
+                "https://127.0.0.1:1/api/internal/servers/online",
             )
             .env(
                 "MM_SERVERS_OFFLINE_URL",
-                "https://matchmaking.example/api/internal/servers/offline",
+                "https://127.0.0.1:1/api/internal/servers/offline",
             )
             .env(
                 "MM_SERVERS_DEREGISTER_URL",
-                "https://matchmaking.example/api/internal/servers/deregister",
+                "https://127.0.0.1:1/api/internal/servers/deregister",
             )
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43)))
             .env("REGISTER_RETRY_MAX", "0"),

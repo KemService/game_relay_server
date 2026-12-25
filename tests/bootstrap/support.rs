@@ -1,6 +1,6 @@
 use std::{
     io::{Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
+    net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket},
     path::Path,
     process::{Child, Command, Output, Stdio},
     sync::Mutex,
@@ -103,6 +103,35 @@ pub(super) fn seed_enrollment(
         .expect("seed enrollment");
 }
 
+/// A further listener whose port is chosen together with the HTTP ports.
+pub(super) enum Extra {
+    Tcp(&'static str),
+    Udp(&'static str),
+}
+
+enum Reservation {
+    Tcp(TcpListener),
+    Udp(UdpSocket),
+}
+
+impl Reservation {
+    fn tcp() -> Self {
+        Self::Tcp(TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve TCP port"))
+    }
+
+    fn udp() -> Self {
+        Self::Udp(UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve UDP port"))
+    }
+
+    fn address(&self) -> SocketAddr {
+        match self {
+            Self::Tcp(socket) => socket.local_addr(),
+            Self::Udp(socket) => socket.local_addr(),
+        }
+        .expect("read reserved address")
+    }
+}
+
 pub(super) struct RunningRelay {
     child: Option<Child>,
     pub(super) address: SocketAddr,
@@ -111,26 +140,44 @@ pub(super) struct RunningRelay {
 
 impl RunningRelay {
     pub(super) fn start(command: &mut Command) -> Self {
+        Self::start_inner(command, None).0
+    }
+
+    /// Starts a Relay with one more listener and returns that listener's address.
+    pub(super) fn start_with(command: &mut Command, extra: Extra) -> (Self, SocketAddr) {
+        let (server, address) = Self::start_inner(command, Some(extra));
+        (server, address.expect("extra listener address"))
+    }
+
+    fn start_inner(command: &mut Command, extra: Option<Extra>) -> (Self, Option<SocketAddr>) {
         // Reserve and hand off ports for one fixture at a time. The child
         // binds them after the parent releases the reservations.
         let _startup = RELAY_STARTUP
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let reservation = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve local port");
-        let address = reservation.local_addr().expect("read local address");
-        let control_reservation =
-            TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve control port");
-        let control = control_reservation
-            .local_addr()
-            .expect("read control address");
+        // All reservations are held at once, so the ports are distinct.
+        let reservation = Reservation::tcp();
+        let address = reservation.address();
+        let control_reservation = Reservation::tcp();
+        let control = control_reservation.address();
+        let extra = extra.map(|extra| {
+            let (name, reservation) = match extra {
+                Extra::Tcp(name) => (name, Reservation::tcp()),
+                Extra::Udp(name) => (name, Reservation::udp()),
+            };
+            command.env(name, reservation.address().port().to_string());
+            (reservation.address(), reservation)
+        });
         command
-            .env("PUBLIC_LISTEN_ADDR", address.to_string())
-            .env("CONTROL_LISTEN_ADDR", control.to_string())
+            .env("BIND_ADDR", "127.0.0.1")
+            .env("HTTP_PORT", address.port().to_string())
+            .env("CONTROL_PORT", control.port().to_string())
             .env("TOKIO_WORKER_THREADS", "2")
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         drop(reservation);
         drop(control_reservation);
+        let extra = extra.map(|(address, _reservation)| address);
         let child = command.spawn().expect("start Relay");
         let mut server = Self {
             child: Some(child),
@@ -147,7 +194,7 @@ impl RunningRelay {
                 .expect("check Relay");
             assert!(exited.is_none(), "Relay exited before listening");
             if TcpStream::connect_timeout(&address, Duration::from_millis(50)).is_ok() {
-                return server;
+                return (server, extra);
             }
             assert!(Instant::now() < deadline, "Relay did not start listening");
             thread::sleep(Duration::from_millis(10));
@@ -265,9 +312,7 @@ pub(super) fn request_json(
         .expect("split create response");
     (
         headers.to_owned(),
-        if (headers.starts_with("HTTP/1.1 204 ") || body.is_empty()) && body.is_empty() {
-            Value::Null
-        } else if body.is_empty() {
+        if body.is_empty() {
             Value::Null
         } else {
             serde_json::from_str(body).unwrap_or(Value::Null)

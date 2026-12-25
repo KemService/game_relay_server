@@ -12,7 +12,7 @@ use crate::transport::{TcpTransport, run_peer};
 use super::{PublicState, Relay};
 
 impl Relay {
-    /// Serves TCP peers in the same rooms and connection limit as WebSocket peers.
+    /// Serves TCP peers in the same rooms as WebSocket peers.
     pub fn serve_tcp(
         &self,
         listener: TcpListener,
@@ -32,6 +32,9 @@ impl Relay {
 
 /// Starts a session, or drops the socket when the Relay cannot take it.
 fn admit(state: &Arc<PublicState>, stream: TcpStream) {
+    let Some(settings) = state.startup.tcp else {
+        return;
+    };
     let generation = {
         let lifecycle = state
             .lifecycle
@@ -42,16 +45,17 @@ fn admit(state: &Arc<PublicState>, stream: TcpStream) {
         }
         state.sessions.subscribe()
     };
-    let Ok(permit) = Arc::clone(&state.connections).try_acquire_owned() else {
+    let Ok(permit) = Arc::clone(&state.tcp_slots).try_acquire_owned() else {
         return;
     };
-    let limits = state.session_limits();
+    let limits = state.session_limits(settings.connection);
     let state = Arc::clone(state);
     tokio::spawn(async move {
         let _permit = permit;
         let transport = TcpTransport {
             stream,
             max_packet_size: limits.max_packet_size,
+            nodelay: settings.nodelay,
         };
         run_peer(transport, limits, &state.rooms, generation).await;
     });

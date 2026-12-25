@@ -1,6 +1,6 @@
 use std::{
     io,
-    net::{Ipv4Addr, SocketAddr, UdpSocket as StdUdpSocket},
+    net::{Ipv4Addr, SocketAddr},
     path::Path,
     sync::Arc,
     time::Duration,
@@ -16,22 +16,19 @@ use tokio::{
 use tokio_tungstenite::tungstenite::Message;
 
 use super::support::{
-    ClientSocket, RunningRelay, command, connect_ws, direct_reply, next_message, post_direct,
-    relay, ws_command,
+    ClientSocket, Extra, RunningRelay, command, connect_ws, direct_reply, next_message,
+    post_direct, relay, ws_command,
 };
 
 fn start(data: &Path) -> (RunningRelay, SocketAddr) {
-    let reservation = StdUdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("reserve UDP port");
-    let address = reservation.local_addr().expect("read UDP address");
-    drop(reservation);
-    let server = RunningRelay::start(
+    RunningRelay::start_with(
         relay(data)
             .env("ENABLE_KCP", "true")
-            .env("KCP_LISTEN_ADDR", address.to_string())
+            .env("KCP_PING_INTERVAL_SEC", "1")
             .env("WS_PING_INTERVAL_SEC", "1")
             .env("RECONNECT_GRACE_SEC", "5"),
-    );
-    (server, address)
+        Extra::Udp("KCP_PORT"),
+    )
 }
 
 struct Datagrams(Arc<UdpSocket>);
