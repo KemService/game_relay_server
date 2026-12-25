@@ -55,7 +55,22 @@ fn direct_rooms_and_matchmaking_can_be_enabled_independently() {
             .env("CLIENT_PORT", "7788")
             .env("PUBLIC_WS_SECURE", "true")
             .env("CONTROL_URL", "https://relay.example:9000")
-            .env("MM_REGISTER_URL", "https://matchmaking.example")
+            .env(
+                "MM_SERVERS_REGISTER_URL",
+                "https://matchmaking.example/api/internal/servers/register",
+            )
+            .env(
+                "MM_SERVERS_ONLINE_URL",
+                "https://matchmaking.example/api/internal/servers/online",
+            )
+            .env(
+                "MM_SERVERS_OFFLINE_URL",
+                "https://matchmaking.example/api/internal/servers/offline",
+            )
+            .env(
+                "MM_SERVERS_DEREGISTER_URL",
+                "https://matchmaking.example/api/internal/servers/deregister",
+            )
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
     );
     assert_eq!(

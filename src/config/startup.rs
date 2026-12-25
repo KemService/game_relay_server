@@ -53,7 +53,11 @@ pub enum MasterDisconnectPolicy {
 pub struct MatchmakingConfig {
     pub region: Option<String>,
     pub control_url: Url,
-    pub register_url: Url,
+    pub servers_register_url: Url,
+    pub servers_online_url: Url,
+    pub servers_offline_url: Url,
+    #[allow(dead_code)]
+    pub servers_deregister_url: Url,
     pub registration_key: String,
     pub ca_cert: Option<PathBuf>,
     pub register_retry_max: u32,
@@ -152,7 +156,22 @@ impl MatchmakingConfig {
         Ok(Self {
             region: optional("REGION")?,
             control_url: https_url("CONTROL_URL", &required("CONTROL_URL")?)?,
-            register_url: https_url("MM_REGISTER_URL", &required("MM_REGISTER_URL")?)?,
+            servers_register_url: https_endpoint(
+                "MM_SERVERS_REGISTER_URL",
+                "/api/internal/servers/register",
+            )?,
+            servers_online_url: https_endpoint(
+                "MM_SERVERS_ONLINE_URL",
+                "/api/internal/servers/online",
+            )?,
+            servers_offline_url: https_endpoint(
+                "MM_SERVERS_OFFLINE_URL",
+                "/api/internal/servers/offline",
+            )?,
+            servers_deregister_url: https_endpoint(
+                "MM_SERVERS_DEREGISTER_URL",
+                "/api/internal/servers/deregister",
+            )?,
             registration_key,
             ca_cert: optional("MM_CA_CERT_PATH")?.map(PathBuf::from),
             register_retry_max: parsed("REGISTER_RETRY_MAX", 30)?,
@@ -239,6 +258,14 @@ fn allowed_origins() -> Result<AllowedOrigins, ConfigError> {
 fn https_url(name: &'static str, value: &str) -> Result<Url, ConfigError> {
     let url = http_url(name, value)?;
     if url.scheme() != "https" {
+        return Err(ConfigError::Invalid(name));
+    }
+    Ok(url)
+}
+
+fn https_endpoint(name: &'static str, suffix: &str) -> Result<Url, ConfigError> {
+    let url = https_url(name, &required(name)?)?;
+    if !url.path().ends_with(suffix) {
         return Err(ConfigError::Invalid(name));
     }
     Ok(url)

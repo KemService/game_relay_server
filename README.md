@@ -36,9 +36,11 @@ docker compose stop
 Compose gắn volume `relay-data` vào `/data` và chỉ publish cổng
 `PUBLIC_PORT` cho HTTP public và WebSocket. Đặt `CLIENT_HOST` và
 `CLIENT_PORT` theo địa chỉ mà client truy cập. Để bật Matchmaking, điền
-`MM_REGISTER_URL`, `MM_REGISTRATION_KEY` và `CONTROL_URL`.
-Matchmaking chọn game theo Registration Key. Verify cấp thông tin xác thực riêng cho Relay.
-Hai URL dùng HTTPS. Đặt `CONTROL_URL` thành origin của proxy nội bộ
+`MM_SERVERS_REGISTER_URL`, `MM_SERVERS_ONLINE_URL`, `MM_SERVERS_OFFLINE_URL`,
+`MM_SERVERS_DEREGISTER_URL`, `MM_REGISTRATION_KEY` và `CONTROL_URL`.
+Copy bốn URL đầy đủ từ Admin. Matchmaking chọn game theo Registration Key.
+Verify cấp thông tin xác thực riêng cho Relay.
+Các URL dùng HTTPS. Đặt `CONTROL_URL` thành origin của proxy nội bộ
 chuyển tiếp đến listener control. Admin API và Director phải truy cập
 được proxy và tin cậy chứng chỉ của nó. Dùng `MM_CA_CERT_PATH` cho CA
 riêng của proxy Matchmaking và gắn tệp PEM chỉ đọc vào container Relay.

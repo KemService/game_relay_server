@@ -18,7 +18,22 @@ async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
             .env("CLIENT_HOST", "relay.example")
             .env("CLIENT_PORT", "7789")
             .env("CONTROL_URL", "https://relay.example:9000")
-            .env("MM_REGISTER_URL", "https://matchmaking.example")
+            .env(
+                "MM_SERVERS_REGISTER_URL",
+                "https://matchmaking.example/api/internal/servers/register",
+            )
+            .env(
+                "MM_SERVERS_ONLINE_URL",
+                "https://matchmaking.example/api/internal/servers/online",
+            )
+            .env(
+                "MM_SERVERS_OFFLINE_URL",
+                "https://matchmaking.example/api/internal/servers/offline",
+            )
+            .env(
+                "MM_SERVERS_DEREGISTER_URL",
+                "https://matchmaking.example/api/internal/servers/deregister",
+            )
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43)))
             .env("MAX_ROOMS", "10")
             .env("MAX_PLAYERS", "2")

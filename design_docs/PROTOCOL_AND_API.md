@@ -148,6 +148,6 @@ Giới hạn phòng và thời gian áp dụng cho lượt cấp phòng mới. P
 
 ### Relay đăng ký với Matchmaking
 
-- Gửi `POST /api/internal/servers/register` qua HTTPS, dùng Bearer `MM_REGISTRATION_KEY`. Matchmaking xác định game từ Registration Key. Body có `verification_code` đã lưu, `region` nếu cấu hình và các URL callback HTTPS Health, Accept, Config, Drain, Resume, Start, Stop, Reset. HTTP 201 không body xác nhận đã nhận đăng ký.
+- Gửi `POST` tới `MM_SERVERS_REGISTER_URL` qua HTTPS, dùng Bearer `MM_REGISTRATION_KEY`. Matchmaking xác định game từ Registration Key. Body có `verification_code` đã lưu, `region` nếu cấu hình và các URL callback HTTPS Health, Accept, Config, Drain, Resume, Start, Stop, Reset. HTTP 201 không body xác nhận đã nhận đăng ký.
 - Khi duyệt, Matchmaking gọi Verify tại cùng origin với Health. Relay đối chiếu Bearer mã xác nhận, lưu `server_secret` rồi trả `204`. Callback lặp với cùng mã và secret trả lại `204`. Relay từ chối thay secret đã lưu.
-- Sau restart, Start hoặc Reset, runtime sẵn sàng gọi `POST /api/internal/servers/online`. Khi tắt êm theo cấu hình, gọi `POST /api/internal/servers/deregister`. Hai request dùng Bearer secret đã lưu, không có body và nhận 204. Không gửi heartbeat.
+- Sau restart, Start hoặc Reset, runtime sẵn sàng gọi `POST` tới `MM_SERVERS_ONLINE_URL`. Khi tắt êm theo cấu hình, gọi `POST` tới `MM_SERVERS_OFFLINE_URL`. Hai request dùng Bearer secret đã lưu, không có body và nhận 204. Không gửi heartbeat. `MM_SERVERS_DEREGISTER_URL` được cấu hình theo Admin nhưng Phase 1 không gọi khi tắt êm.

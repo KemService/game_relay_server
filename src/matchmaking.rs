@@ -4,12 +4,9 @@ use std::time::Duration;
 
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
+use url::Url;
 
 use crate::config::MatchmakingConfig;
-
-const REGISTER: &str = "/api/internal/servers/register";
-const ONLINE: &str = "/api/internal/servers/online";
-const DEREGISTER: &str = "/api/internal/servers/deregister";
 
 pub(crate) fn client(config: &MatchmakingConfig) -> Result<Client, &'static str> {
     let mut builder = Client::builder()
@@ -20,13 +17,14 @@ pub(crate) fn client(config: &MatchmakingConfig) -> Result<Client, &'static str>
         let cert = reqwest::Certificate::from_pem(&file).map_err(|_| "MM_CA_CERT_PATH")?;
         builder = builder.add_root_certificate(cert);
     }
-    builder.build().map_err(|_| "MM_REGISTER_URL")
+    builder.build().map_err(|_| "MM_SERVERS_REGISTER_URL")
 }
 
 pub(crate) enum RegisterError {
     Retry,
     Conflict,
     Rejected,
+    StaleCredential,
 }
 
 pub(crate) async fn register(
@@ -55,10 +53,9 @@ pub(crate) async fn register(
     if let Some(region) = &config.region {
         body["region"] = json!(region);
     }
-    post(
+    post_register(
         client,
-        config,
-        REGISTER,
+        &config.servers_register_url,
         &config.registration_key,
         Some(body),
         StatusCode::CREATED,
@@ -71,18 +68,9 @@ pub(crate) async fn online(
     config: &MatchmakingConfig,
     secret: &str,
 ) -> Result<(), RegisterError> {
-    post(client, config, ONLINE, secret, None, StatusCode::NO_CONTENT).await
-}
-
-pub(crate) async fn deregister(
-    client: &Client,
-    config: &MatchmakingConfig,
-    secret: &str,
-) -> Result<(), RegisterError> {
-    post(
+    post_server_credential(
         client,
-        config,
-        DEREGISTER,
+        &config.servers_online_url,
         secret,
         None,
         StatusCode::NO_CONTENT,
@@ -90,34 +78,81 @@ pub(crate) async fn deregister(
     .await
 }
 
-async fn post(
+pub(crate) async fn offline(
     client: &Client,
     config: &MatchmakingConfig,
-    path: &str,
+    secret: &str,
+) -> Result<(), RegisterError> {
+    post_server_credential(
+        client,
+        &config.servers_offline_url,
+        secret,
+        None,
+        StatusCode::NO_CONTENT,
+    )
+    .await
+}
+
+async fn post_register(
+    client: &Client,
+    url: &Url,
     secret: &str,
     body: Option<Value>,
     expected: StatusCode,
 ) -> Result<(), RegisterError> {
-    let url = config
-        .register_url
-        .join(path)
-        .map_err(|_| RegisterError::Rejected)?;
-    let mut request = client.post(url).bearer_auth(secret);
-    if let Some(body) = body {
-        request = request.json(&body);
-    }
-    let status = request
-        .send()
-        .await
-        .map_err(|_| RegisterError::Retry)?
-        .status();
+    let status = send_post(client, url, secret, body).await?;
     if status == expected {
         return Ok(());
     }
-    Err(match status {
+    Err(map_register_status(status))
+}
+
+async fn post_server_credential(
+    client: &Client,
+    url: &Url,
+    secret: &str,
+    body: Option<Value>,
+    expected: StatusCode,
+) -> Result<(), RegisterError> {
+    let status = send_post(client, url, secret, body).await?;
+    if status == expected {
+        return Ok(());
+    }
+    Err(map_server_credential_status(status))
+}
+
+async fn send_post(
+    client: &Client,
+    url: &Url,
+    secret: &str,
+    body: Option<Value>,
+) -> Result<StatusCode, RegisterError> {
+    let mut request = client.post(url.clone()).bearer_auth(secret);
+    if let Some(body) = body {
+        request = request.json(&body);
+    }
+    request
+        .send()
+        .await
+        .map_err(|_| RegisterError::Retry)
+        .map(|response| response.status())
+}
+
+fn map_register_status(status: StatusCode) -> RegisterError {
+    match status {
         StatusCode::CONFLICT => RegisterError::Conflict,
         StatusCode::TOO_MANY_REQUESTS => RegisterError::Retry,
         status if status.is_server_error() => RegisterError::Retry,
         _ => RegisterError::Rejected,
-    })
+    }
+}
+
+fn map_server_credential_status(status: StatusCode) -> RegisterError {
+    match status {
+        StatusCode::UNAUTHORIZED => RegisterError::StaleCredential,
+        StatusCode::CONFLICT => RegisterError::Conflict,
+        StatusCode::TOO_MANY_REQUESTS => RegisterError::Retry,
+        status if status.is_server_error() => RegisterError::Retry,
+        _ => RegisterError::Rejected,
+    }
 }

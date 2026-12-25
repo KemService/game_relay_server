@@ -107,7 +107,7 @@ Các opcode gameplay giữ quyền định tuyến qua Master và nội dung byt
 - Bật listener control trước khi gửi đăng ký qua HTTPS. Lưu mã xác nhận trong `DATA_DIR` trước lần gửi đầu. Matchmaking duyệt bằng callback Verify, Relay lưu secret trước khi trả `204`. Khi runtime đã xác thực khởi động lại, Relay gọi `/online` với secret đã lưu. Mỗi đợt gọi có giới hạn retry và không có heartbeat.
 - Stop dừng runtime phòng và WebSocket sau khi chặn nhận phòng mới và xác minh các phòng đang chạy hoặc giữ chỗ có thể kết thúc an toàn. Nếu chưa an toàn, trả 409 và giữ trạng thái trước lệnh. HTTP control vẫn phản hồi. Start khởi động runtime khi đã dừng. Runtime vừa khởi động cần báo `/online` để trở về online.
 - Reset thay runtime trong cùng tiến trình, giữ credential, cấu hình, cờ drain, listener control và bộ đếm mã mời. Khi runtime sẵn sàng, báo `/online`. Matchmaking cập nhật `last_registered_at` khi báo online để `FinishStop` không ghi đè trạng thái của runtime mới. Kiểm thử cả hai thứ tự hoàn tất.
-- Shutdown tiến trình qua tín hiệu hệ điều hành hoặc Docker đều chặn cấp phòng trước. Relay thông báo và dọn các phòng, hủy đăng ký best-effort nếu cấu hình cho phép, rồi thoát trong `SHUTDOWN_GRACE_SEC`. Stop qua HTTP giữ tiến trình hoạt động.
+- Shutdown tiến trình qua tín hiệu hệ điều hành hoặc Docker đều chặn cấp phòng trước. Relay thông báo và dọn các phòng, báo `/offline` best-effort nếu cấu hình cho phép để giữ đăng ký, rồi thoát trong `SHUTDOWN_GRACE_SEC`. Stop qua HTTP giữ tiến trình hoạt động.
 
 ## An toàn và đóng gói
 

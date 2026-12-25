@@ -7,7 +7,7 @@ Phụ thuộc: [10](10-control-api.md), [11](11-registration.md).
 - Tách phần nhận kết nối game khỏi tiến trình và listener control. Start bật lại phần game rồi báo `/online` khi runtime sẵn sàng; Stop dừng phần game, vẫn trả lời control và Health. Xử lý đồng thời và lệnh lặp với chuyển trạng thái rõ ràng.
 - Stop và Reset từ chối nếu chưa thể dừng an toàn. Tính cả các phòng đã cấp đang giữ chỗ dù Health chưa ghi nhận hoạt động.
 - Reset dựng lại phần game, giữ ID, cấu hình lưu và cờ drain. Đăng ký lại runtime mới bằng ID đã lưu ngay khi Health sẵn sàng, với retry có giới hạn. Matchmaking bảo vệ FinishStop bằng last_registered_at, nên một lần đăng ký mới thành công không bị thao tác ghi offline của yêu cầu Reset cũ ghi đè.
-- Dùng cùng luồng shutdown cho tín hiệu hệ điều hành và container. Hủy đăng ký, đóng kết nối, thoát trong grace.
+- Dùng cùng luồng shutdown cho tín hiệu hệ điều hành và container. Báo `/offline`, đóng kết nối, thoát trong grace.
 
 ## Hoàn thành khi
 

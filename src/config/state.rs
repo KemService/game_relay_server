@@ -153,6 +153,17 @@ impl ConfigStore {
         })
     }
 
+    pub(crate) fn abandon_runtime_credentials(&mut self) -> Result<(), StoreError> {
+        if self.server_secret().is_none() {
+            return Ok(());
+        }
+        self.save_enrollment(Enrollment {
+            verification_code: self.enrollment.verification_code.clone(),
+            server_secret: None,
+            submitted: false,
+        })
+    }
+
     pub(crate) fn verify_enrollment(&mut self, secret: String) -> Result<(), StoreError> {
         if !crate::credentials::valid_token(&secret) || self.verification_code().is_none() {
             return Err(StoreError::InvalidEnrollment);

@@ -17,7 +17,7 @@
 ## Kỷ luật code
 - **Tối giản (YAGNI):** chỉ làm đúng phạm vi Phase 1 (MVP), không tự thêm tính năng ngoài đặc tả, không thêm thư viện nếu thư viện chuẩn hoặc crate đã có là đủ.
 - Phase 1 **chỉ WebSocket**, nhưng đặt sau trait `Transport` để Phase 2 cắm thêm TCP/KCP mà không sửa `RoomManager`.
-- **Không gửi gia hạn/heartbeat định kỳ** lên Matchmaking. Đăng ký khi khởi chạy và khi cần đưa instance trở lại online sau lệnh vòng đời theo contract. Deregister khi tắt êm.
+- **Không gửi gia hạn/heartbeat định kỳ** lên Matchmaking. Đăng ký khi khởi chạy và khi cần đưa instance trở lại online sau lệnh vòng đời theo contract. Gọi `/offline` khi tắt êm để giữ đăng ký.
 - Server luôn tự ghi `sender_peer_id`; không bao giờ tin `peer_id` client gửi trong `RELAY_TO_MASTER`.
 - Mọi channel/hàng đợi đều **bounded**; mọi lời gọi mạng đều có timeout rõ ràng; `RoomActor` không bao giờ chờ (`await`) khi gửi vào hàng đợi của một peer.
 - Không dùng `.unwrap()`/`.expect()`/`panic!` trên dữ liệu đến từ mạng hoặc từ file cấu hình; trả lỗi có kiểm soát.

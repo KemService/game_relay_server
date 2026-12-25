@@ -22,7 +22,7 @@ Mỗi file bên dưới là một bước triển khai có điều kiện hoàn 
 | 08 | [Master, bắt đầu và kết thúc trận](steps/08-match-lifecycle.md) | 05–07 |
 | 09 | [Relay gameplay và nhắn tin](steps/09-room-messaging.md) | 03, 07 |
 | 10 | [Health, Drain, Resume và Config](steps/10-control-api.md) | 02, 04–08 |
-| 11 | [Đăng ký và hủy đăng ký](steps/11-registration.md) | 10 |
+| 11 | [Đăng ký và báo trạng thái](steps/11-registration.md) | 10 |
 | 12 | [Start, Stop và Reset](steps/12-process-lifecycle.md) | 10, 11 |
 | 13 | [Đóng gói file thực thi và container](steps/13-packaging.md) | 12 |
 | 14 | [Nghiệm thu tích hợp](steps/14-integration.md) | 01–13 |

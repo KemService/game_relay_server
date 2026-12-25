@@ -6,7 +6,7 @@ Phụ thuộc: [10](10-control-api.md).
 
 - Bật listener control và lưu mã xác nhận trước khi đăng ký qua HTTPS. Gửi các callback HTTPS theo contract Matchmaking.
 - Sau HTTP 201, chờ Matchmaking gọi Verify khi duyệt. Lưu secret trước khi trả 204. Phát lại cùng mã xác nhận và secret trả lại 204.
-- Khi runtime đã xác thực khởi động lại, báo `/online`. Khi tắt êm, gọi `/deregister` theo cấu hình. Dùng timeout và retry hữu hạn, không gửi heartbeat.
+- Khi runtime đã xác thực khởi động lại, báo `/online`. Khi tắt êm, gọi `/offline` theo cấu hình để giữ đăng ký. Dùng timeout và retry hữu hạn, không gửi heartbeat.
 
 ## Hoàn thành khi
 

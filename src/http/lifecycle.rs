@@ -64,12 +64,10 @@ impl Relay {
             let secret = state.store().server_secret().map(str::to_owned);
             if config.deregister_on_shutdown
                 && let Some(secret) = secret
-                && matchmaking::deregister(client, config, &secret)
-                    .await
-                    .is_err()
+                && matchmaking::offline(client, config, &secret).await.is_err()
             {
                 Logger::new(state.startup.log_level)
-                    .log(Level::Warn, "Matchmaking deregistration failed.");
+                    .log(Level::Warn, "Matchmaking offline notification failed.");
             }
         };
         tokio::join!(close, unregister);
@@ -160,7 +158,24 @@ impl PublicState {
                 }
             };
             let result = if let Some(secret) = secret {
-                matchmaking::online(client, config, &secret).await
+                match matchmaking::online(client, config, &secret).await {
+                    Err(RegisterError::StaleCredential) => {
+                        logger.log(
+                            Level::Warn,
+                            "Matchmaking rejected stored credential; re-registering.",
+                        );
+                        let mut store = self.store();
+                        if store.abandon_runtime_credentials().is_err() {
+                            logger.log(
+                                Level::Error,
+                                "Could not save Matchmaking enrollment state.",
+                            );
+                            return false;
+                        }
+                        continue;
+                    }
+                    other => other,
+                }
             } else if let Some(code) = code {
                 let result = matchmaking::register(client, config, &code).await;
                 let mut store = self.store();
