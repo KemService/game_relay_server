@@ -42,3 +42,7 @@ rustc-ice-*.txt
 
 # graphify generated outputs (rebuild with /graphify or graphify hook)
 /graphify-out/
+.agents
+.claude
+.codex
+.cursor
