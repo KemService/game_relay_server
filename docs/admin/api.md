@@ -2,9 +2,34 @@
 
 HTTP APIs on the **control** listener (`CONTROL_PORT`, default `9000`), plus the calls the Relay makes to Matchmaking. Game clients must never use these; their API is in [client/integration.md](../client/integration.md).
 
+- [Envelope](#envelope)
 - [Control API](#control-api)
 - [Matchmaking contract](#matchmaking-contract)
 - [Admin API](#admin-api)
+
+## Envelope
+
+Every HTTP response with a body on the control port has the same four fields. The game client API on the client port has [its own format](../client/integration.md).
+
+```json
+{ "success": true, "error_code": "", "error_message": "", "data": {} }
+```
+
+On success `error_code` and `error_message` are empty strings and `data` holds the result described for each endpoint below. On failure `success` is `false`, `data` is `null`, and `error_code` is one of:
+
+| Status | `error_code` | When |
+| --- | --- | --- |
+| `400` / `413` / `415` / `422` | `INVALID_REQUEST` | Bad body, content type, query or value |
+| `401` | `UNAUTHORIZED` | No or wrong credentials |
+| `403` | `FORBIDDEN` | Account may not do this, or `Origin` mismatch |
+| `404` | `NOT_FOUND` | Unknown path or account, or Relay is unregistered |
+| `405` | `INVALID_REQUEST` | Wrong method |
+| `409` | `CONFLICT`, `SERVER_BUSY`, `SERVER_FULL`, `DRAINING` | See the endpoint |
+| `429` | `RATE_LIMITED` | Too many register or login requests |
+| `500` | `INTERNAL_ERROR` | Unexpected failure |
+| `503` | `SERVICE_UNAVAILABLE` | Stopped, shutting down, or not configured |
+
+A `204` response has no body. The `/admin` pages and their assets are not JSON.
 
 ## Control API
 
@@ -17,25 +42,11 @@ Send one of:
 
 A `view` account may only `GET` `/internal/health` and `/internal/config`. Pending and disabled accounts are refused.
 
-### Envelope
-
-```json
-{ "success": true, "code": "OK", "message": "Healthy", "data": {} }
-```
-
-Failures have `success: false` and `data: null`.
-
-| Status | `code` | When |
-| --- | --- | --- |
-| `400` | `INVALID_REQUEST` | Bad body or content type |
-| `401` | `UNAUTHORIZED` | No or wrong credentials |
-| `403` | `FORBIDDEN` | Account may not do this, or `Origin` mismatch |
-
 ### Endpoints
 
 | Method | Path | Success |
 | --- | --- | --- |
-| `GET` | `/internal/health` | `200`, envelope |
+| `GET` | `/internal/health` | `200`, counters and status |
 | `GET` | `/internal/config` | `200`, configuration object |
 | `PATCH` | `/internal/config` | `200`, `{ "config": { … } }` |
 | `POST` | `/internal/drain` | `204` |
@@ -51,8 +62,8 @@ Every `POST` above needs `Content-Type: application/json` and the body `{}`.
 ```json
 {
   "success": true,
-  "code": "OK",
-  "message": "Healthy",
+  "error_code": "",
+  "error_message": "",
   "data": {
     "active_matches": 0,
     "player_count": 0,
@@ -69,26 +80,31 @@ Every `POST` above needs `Content-Type: application/json` and the body `{}`.
 
 #### `GET` / `PATCH /internal/config`
 
-The object has the [room policy](configuration.md#room-policy) keys. `GET` returns it without an envelope:
+`data` has the [room policy](configuration.md#room-policy) keys. `GET` returns:
 
 ```json
 {
-  "DIRECT_ROOMS_ENABLED": true,
-  "MAX_ROOMS": 200,
-  "MAX_PLAYERS": 500,
-  "MAX_BOTS": 500,
-  "ROOM_MAX_PLAYERS": 16,
-  "DIRECT_MASTER_JOIN_TIMEOUT_SEC": 60,
-  "DIRECT_MATCH_START_TIMEOUT_SEC": 600,
-  "MATCHMAKING_JOIN_TOKEN_TTL_SEC": 60,
-  "MATCHMAKING_MATCH_START_TIMEOUT_SEC": 180,
-  "ROOM_EMPTY_TIMEOUT_SEC": 15,
-  "ROOM_MAX_DURATION_SEC": 7200,
-  "AUTH_TIMEOUT_SEC": 10
+  "success": true,
+  "error_code": "",
+  "error_message": "",
+  "data": {
+    "DIRECT_ROOMS_ENABLED": true,
+    "MAX_ROOMS": 200,
+    "MAX_PLAYERS": 500,
+    "MAX_BOTS": 500,
+    "ROOM_MAX_PLAYERS": 16,
+    "DIRECT_MASTER_JOIN_TIMEOUT_SEC": 60,
+    "DIRECT_MATCH_START_TIMEOUT_SEC": 600,
+    "MATCHMAKING_JOIN_TOKEN_TTL_SEC": 60,
+    "MATCHMAKING_MATCH_START_TIMEOUT_SEC": 180,
+    "ROOM_EMPTY_TIMEOUT_SEC": 15,
+    "ROOM_MAX_DURATION_SEC": 7200,
+    "AUTH_TIMEOUT_SEC": 10
+  }
 }
 ```
 
-`PATCH` takes any subset. A malformed body or wrong JSON type is `400`; an unknown key or out-of-range value is `422`.
+`PATCH` takes any subset and returns the whole configuration as `data.config`. A malformed body or wrong JSON type is `400`; an unknown key or out-of-range value is `422`.
 
 #### Drain and resume
 
@@ -168,7 +184,7 @@ Register and online are retried up to `REGISTER_RETRY_MAX` times, 2 seconds apar
 | `204` | Stored. Repeating the same secret is also `204` |
 | `400` | Invalid body or secret format |
 | `401` | Wrong verification code |
-| `404` | Relay is unregistered (empty body) |
+| `404` | Relay is unregistered |
 | `409` `CONFLICT` | A different secret is already stored |
 | `503` | Relay is stopped or shutting down |
 
@@ -200,19 +216,19 @@ Success:
 ```json
 {
   "success": true,
-  "code": "OK",
-  "message": "Match accepted",
+  "error_code": "",
+  "error_message": "",
   "data": { "client_host": "relay.example", "client_port": 7780, "token_ttl_seconds": 60 }
 }
 ```
 
 `client_port` is the WebSocket port. Sending the same `match_id` again returns the first result without a new room, until a lifecycle reset or restart, or until the room has ended and both Matchmaking timeouts have passed.
 
-| Status | `code` | Meaning |
+| Status | `error_code` | Meaning |
 | --- | --- | --- |
 | `400` | `INVALID_REQUEST` | Rules above broken, or token already in use |
 | `401` | `UNAUTHORIZED` | Wrong secret, or still `pending_verify` |
-| `404` | (empty body) | Relay is unregistered |
+| `404` | `NOT_FOUND` | Relay is unregistered |
 | `409` | `SERVER_FULL` | No room, player or bot capacity |
 | `409` | `DRAINING` | Drained or paused |
 | `503` | `SERVICE_UNAVAILABLE` | Stopped, or `CLIENT_HOST` unset |
@@ -225,25 +241,13 @@ The JSON API behind the [Admin UI](admin-ui.md).
 
 `POST /admin/api/login` sets `relay_admin` (`HttpOnly`, `SameSite=Strict`, 12 hours). Requests that change state need an `Origin` matching `Host`, except register, login and logout. Register and login share a limit of 30 requests per minute per IP.
 
-Errors are `{ "success": false, "code": "…", "message": "…" }`:
-
-| Status | `code` |
-| --- | --- |
-| `400` / `422` | `INVALID_REQUEST` |
-| `401` | `UNAUTHORIZED` |
-| `403` | `FORBIDDEN` |
-| `404` | `NOT_FOUND` |
-| `409` | `CONFLICT` |
-| `429` | `RATE_LIMITED` |
-| `503` | `SERVICE_UNAVAILABLE` |
-
-A body that is not the expected JSON shape may be rejected with a plain-text `400`, `413`, `415` or `422`.
+Responses use the [envelope](#envelope). The bodies and results below are the contents of `data`.
 
 ### Account endpoints
 
 | Method | Path | Who | Body | Success |
 | --- | --- | --- | --- | --- |
-| `POST` | `/admin/api/register` | Anyone | `{ "username", "password", "display_name", "email" }` | `201` `{ "success": true, "status": "pending" }` |
+| `POST` | `/admin/api/register` | Anyone | `{ "username", "password", "display_name", "email" }` | `201` `{ "status": "pending" }` |
 | `POST` | `/admin/api/login` | Anyone | `{ "username", "password" }` | `200`, account |
 | `POST` | `/admin/api/logout` | Anyone | none | `204` |
 | `GET` | `/admin/api/me` | Signed in | | `200`, account |

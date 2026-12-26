@@ -88,7 +88,7 @@ async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
     for auth in [None, Some("wrong")] {
         let (headers, payload) = post_json(server.control, PATH, &body, auth);
         assert!(headers.starts_with("HTTP/1.1 401 "));
-        assert_eq!(payload["code"], "UNAUTHORIZED");
+        assert_eq!(payload["error_code"], "UNAUTHORIZED");
     }
     request["mode"] = json!("");
     assert!(
@@ -108,7 +108,7 @@ async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
     assert!(headers.starts_with("HTTP/1.1 200 "));
     assert_eq!(
         accepted,
-        json!({"success":true,"code":"OK","message":"Match accepted",
+        json!({"success":true,"error_code":"","error_message":"",
         "data":{"client_host":"relay.example","client_port":7789,"token_ttl_seconds":60}})
     );
     request["players"][0]["join_token"] = json!("replacement-token");
@@ -121,7 +121,7 @@ async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
     request["players"][2]["join_token"] = json!("second-bot-token");
     let (headers, full) = post_json(server.control, PATH, &request.to_string(), Some(SECRET));
     assert!(headers.starts_with("HTTP/1.1 409 "));
-    assert_eq!(full["code"], "SERVER_FULL");
+    assert_eq!(full["error_code"], "SERVER_FULL");
     assert_eq!(
         post_direct(&server, r#"{"max_players":1}"#).1["error_code"],
         "SERVER_FULL"

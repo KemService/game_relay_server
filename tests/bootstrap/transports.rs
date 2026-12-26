@@ -63,13 +63,13 @@ impl<'a> Admin<'a> {
     fn get(&self) -> Value {
         let (status, body) = self.send("GET", "/admin/api/transports", "");
         assert_eq!(status, 200);
-        body
+        body["data"].clone()
     }
 
     fn patch(&self, patch: Value) -> Value {
         let (status, body) = self.send("PATCH", "/admin/api/transports", &patch.to_string());
         assert_eq!(status, 200, "{body}");
-        body
+        body["data"].clone()
     }
 
     fn post(&self, path: &str) -> u16 {

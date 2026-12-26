@@ -19,6 +19,7 @@ use crate::config::{
 
 use super::lifecycle::RegisterMode;
 use super::listeners::{ApplyError, Kind};
+use super::reply::{error as api_error, ok};
 
 use super::PublicState;
 
@@ -229,13 +230,6 @@ struct PageQuery {
     per_page: Option<u32>,
 }
 
-#[derive(Serialize)]
-struct ErrorBody {
-    success: bool,
-    code: &'static str,
-    message: &'static str,
-}
-
 async fn register(
     State(state): State<Arc<PublicState>>,
     ConnectInfo(address): ConnectInfo<SocketAddr>,
@@ -260,10 +254,7 @@ async fn register(
     {
         Ok(()) => (
             StatusCode::CREATED,
-            Json(serde_json::json!({
-                "success": true,
-                "status": "pending"
-            })),
+            ok(serde_json::json!({ "status": "pending" })),
         )
             .into_response(),
         Err(error) => account_error(error),
@@ -288,7 +279,7 @@ async fn login(
         .await
     {
         Ok((session, token)) => {
-            let mut response = Json(MeResponse::from(session)).into_response();
+            let mut response = ok(MeResponse::from(session));
             if let Ok(cookie) = HeaderValue::from_str(&session_cookie(&token, SESSION_TTL_SECS)) {
                 response.headers_mut().insert(header::SET_COOKIE, cookie);
             }
@@ -311,7 +302,7 @@ async fn logout(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Re
 
 async fn me(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
     match require_session(&state, &headers).await {
-        Ok(session) => Json(MeResponse::from(session)).into_response(),
+        Ok(session) => ok(MeResponse::from(session)),
         Err(response) => response,
     }
 }
@@ -396,13 +387,12 @@ async fn accounts_page_of(
     let page = query.page.unwrap_or(1).max(1);
     let per_page = query.per_page.unwrap_or(20).clamp(1, 100);
     match state.store.list_accounts(pending, page, per_page).await {
-        Ok((accounts, total)) => Json(AccountsResponse {
+        Ok((accounts, total)) => ok(AccountsResponse {
             accounts,
             total,
             page,
             per_page,
-        })
-        .into_response(),
+        }),
         Err(error) => account_error(error),
     }
 }
@@ -552,7 +542,7 @@ async fn get_matchmaking(State(state): State<Arc<PublicState>>, headers: HeaderM
     if let Err(response) = require_active(&state, &headers).await {
         return response;
     }
-    Json(matchmaking_response(&state, None)).into_response()
+    ok(matchmaking_response(&state, None))
 }
 
 async fn patch_matchmaking(
@@ -610,7 +600,7 @@ async fn patch_matchmaking(
             .store(false, std::sync::atomic::Ordering::Release);
         let _ = state.register(RegisterMode::Boot).await;
     }
-    Json(matchmaking_response(&state, None)).into_response()
+    ok(matchmaking_response(&state, None))
 }
 
 async fn register_matchmaking(
@@ -624,7 +614,7 @@ async fn register_matchmaking(
         state.store.matchmaking_status(),
         MatchmakingStatus::PendingVerify | MatchmakingStatus::Verified
     ) {
-        return Json(matchmaking_response(&state, None)).into_response();
+        return ok(matchmaking_response(&state, None));
     }
     if state.startup.client_host.is_none() || !state.matchmaking_settings().connection_ready() {
         return api_error(
@@ -643,7 +633,7 @@ async fn register_matchmaking(
             "Matchmaking registration failed",
         );
     }
-    Json(matchmaking_response(&state, None)).into_response()
+    ok(matchmaking_response(&state, None))
 }
 
 async fn deregister_matchmaking(
@@ -654,12 +644,11 @@ async fn deregister_matchmaking(
         return response;
     }
     match state.deregister_matchmaking().await {
-        Ok(true) => Json(matchmaking_response(
+        Ok(true) => ok(matchmaking_response(
             &state,
             Some("Matchmaking deregister failed; local enrollment was cleared"),
-        ))
-        .into_response(),
-        Ok(false) => Json(matchmaking_response(&state, None)).into_response(),
+        )),
+        Ok(false) => ok(matchmaking_response(&state, None)),
         Err(()) => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "INTERNAL_ERROR",
@@ -714,7 +703,7 @@ fn transports_response(state: &PublicState) -> Response {
         connections: state.connections(kind),
         max_connections: current.max_connections(kind),
     };
-    Json(TransportsResponse {
+    ok(TransportsResponse {
         reset_required: saved != running,
         saved,
         running,
@@ -723,7 +712,6 @@ fn transports_response(state: &PublicState) -> Response {
         tcp: status(Kind::Tcp),
         kcp: status(Kind::Kcp),
     })
-    .into_response()
 }
 
 async fn get_transports(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
@@ -753,15 +741,11 @@ async fn patch_transports(
             "INVALID_REQUEST",
             "At least one transport must stay enabled",
         ),
-        Ok(Err(ApplyError::Invalid(name))) => (
+        Ok(Err(ApplyError::Invalid(name))) => api_error(
             StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({
-                "success": false,
-                "code": "INVALID_REQUEST",
-                "message": format!("Invalid value for {name}"),
-            })),
-        )
-            .into_response(),
+            "INVALID_REQUEST",
+            format!("Invalid value for {name}"),
+        ),
         Ok(Err(ApplyError::Port(message))) => api_error(StatusCode::CONFLICT, "CONFLICT", message),
         _ => api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -935,16 +919,4 @@ fn account_error(error: AccountError) -> Response {
             "Internal error",
         ),
     }
-}
-
-fn api_error(status: StatusCode, code: &'static str, message: &'static str) -> Response {
-    (
-        status,
-        Json(ErrorBody {
-            success: false,
-            code,
-            message,
-        }),
-    )
-        .into_response()
 }

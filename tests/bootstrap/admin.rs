@@ -38,11 +38,11 @@ fn bootstrap_root_login_and_cookie_ops_without_exposing_matchmaking_routes() {
         false,
     );
     assert!(headers.starts_with("HTTP/1.1 401 "));
-    assert_eq!(body["code"], "UNAUTHORIZED");
+    assert_eq!(body["error_code"], "UNAUTHORIZED");
 
     let (headers, me) = login(&server, "relayroot", "root-pass-1");
     assert!(headers.starts_with("HTTP/1.1 200 "));
-    assert_eq!(me["is_root"], true);
+    assert_eq!(me["data"]["is_root"], true);
     let cookie = cookie_from(&headers);
 
     let (headers, health) = request_json(
@@ -67,11 +67,11 @@ fn bootstrap_root_login_and_cookie_ops_without_exposing_matchmaking_routes() {
         false,
     );
     assert!(headers.starts_with("HTTP/1.1 200 "));
-    assert_eq!(config["MAX_ROOMS"], 200);
-    assert_eq!(config["MAX_PLAYERS"], 500);
-    assert_eq!(config["MAX_BOTS"], 500);
-    assert_eq!(config["ROOM_EMPTY_TIMEOUT_SEC"], 15);
-    assert_eq!(config["AUTH_TIMEOUT_SEC"], 10);
+    assert_eq!(config["data"]["MAX_ROOMS"], 200);
+    assert_eq!(config["data"]["MAX_PLAYERS"], 500);
+    assert_eq!(config["data"]["MAX_BOTS"], 500);
+    assert_eq!(config["data"]["ROOM_EMPTY_TIMEOUT_SEC"], 15);
+    assert_eq!(config["data"]["AUTH_TIMEOUT_SEC"], 10);
 
     let (headers, _) = request_json(
         "PATCH",
@@ -115,6 +115,27 @@ fn bootstrap_root_login_and_cookie_ops_without_exposing_matchmaking_routes() {
         false,
     );
     assert!(headers.starts_with("HTTP/1.1 401 "));
+}
+
+#[test]
+fn failures_raised_outside_the_handlers_carry_the_envelope() {
+    let data = tempdir().expect("create test state directory");
+    let server = start_direct(&data);
+    for (method, path, body, status, code) in [
+        ("GET", "/nothing", "", "404", "NOT_FOUND"),
+        ("PUT", "/admin/api/login", "", "405", "INVALID_REQUEST"),
+        ("POST", "/admin/api/login", "{", "400", "INVALID_REQUEST"),
+    ] {
+        let (headers, reply) = request_json(method, server.control, path, body, None, None, false);
+        assert!(
+            headers.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{headers}"
+        );
+        assert_eq!(reply["success"], false);
+        assert_eq!(reply["error_code"], code);
+        assert!(reply["error_message"].is_string());
+        assert!(reply["data"].is_null());
+    }
 }
 
 #[test]
@@ -165,7 +186,7 @@ fn pending_view_edit_and_root_account_flow() {
 
     let (headers, pending) = login(&server, "viewer1", "viewer-pass");
     assert!(headers.starts_with("HTTP/1.1 200 "));
-    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["data"]["status"], "pending");
     let pending_cookie = cookie_from(&headers);
 
     let (headers, me) = request_json(
@@ -178,7 +199,7 @@ fn pending_view_edit_and_root_account_flow() {
         false,
     );
     assert!(headers.starts_with("HTTP/1.1 200 "));
-    assert_eq!(me["status"], "pending");
+    assert_eq!(me["data"]["status"], "pending");
 
     let (headers, _) = request_json(
         "GET",
@@ -214,7 +235,7 @@ fn pending_view_edit_and_root_account_flow() {
         false,
     );
     assert!(headers.starts_with("HTTP/1.1 200 "));
-    assert_eq!(pending_list["accounts"][0]["username"], "viewer1");
+    assert_eq!(pending_list["data"]["accounts"][0]["username"], "viewer1");
 
     let (headers, _) = request_json(
         "POST",
@@ -237,7 +258,10 @@ fn pending_view_edit_and_root_account_flow() {
         false,
     );
     assert!(headers.starts_with("HTTP/1.1 200 "));
-    assert_eq!(pending_list["accounts"].as_array().map(Vec::len), Some(0));
+    assert_eq!(
+        pending_list["data"]["accounts"].as_array().map(Vec::len),
+        Some(0)
+    );
 
     let (headers, accounts) = request_json(
         "GET",
@@ -249,8 +273,8 @@ fn pending_view_edit_and_root_account_flow() {
         false,
     );
     assert!(headers.starts_with("HTTP/1.1 200 "));
-    assert_eq!(accounts["accounts"][0]["username"], "viewer1");
-    assert_eq!(accounts["accounts"][0]["permission"], "view");
+    assert_eq!(accounts["data"]["accounts"][0]["username"], "viewer1");
+    assert_eq!(accounts["data"]["accounts"][0]["permission"], "view");
 
     let (headers, _) = login(&server, "viewer1", "viewer-pass-2");
     assert!(headers.starts_with("HTTP/1.1 200 "));
@@ -318,7 +342,7 @@ fn pending_view_edit_and_root_account_flow() {
         true,
     );
     assert!(headers.starts_with("HTTP/1.1 200 "));
-    assert_eq!(patched["config"]["MAX_ROOMS"], 15);
+    assert_eq!(patched["data"]["config"]["MAX_ROOMS"], 15);
 
     let (headers, _) = request_json(
         "POST",
@@ -464,14 +488,14 @@ fn admin_matchmaking_get_hides_secrets_and_view_cannot_patch() {
         false,
     );
     assert!(headers.starts_with("HTTP/1.1 200 "));
-    assert_eq!(body["status"], "unregistered");
-    assert_eq!(body["registration_key_set"], true);
-    assert_eq!(body["MATCHMAKING_AUTO_REGISTER"], false);
-    assert!(body.get("MM_REGISTRATION_KEY").is_none());
-    assert!(body.get("MATCHMAKING_ENABLED").is_none());
-    assert!(body.get("CONTROL_URL").is_none());
-    assert!(body.get("verification_code").is_none());
-    assert!(body.get("server_secret").is_none());
+    assert_eq!(body["data"]["status"], "unregistered");
+    assert_eq!(body["data"]["registration_key_set"], true);
+    assert_eq!(body["data"]["MATCHMAKING_AUTO_REGISTER"], false);
+    assert!(body["data"].get("MM_REGISTRATION_KEY").is_none());
+    assert!(body["data"].get("MATCHMAKING_ENABLED").is_none());
+    assert!(body["data"].get("CONTROL_URL").is_none());
+    assert!(body["data"].get("verification_code").is_none());
+    assert!(body["data"].get("server_secret").is_none());
 
     let (headers, _) = request_json(
         "PATCH",
@@ -608,7 +632,7 @@ fn pending_verify_allows_verify_and_rejects_accept() {
         false,
     );
     assert!(headers.starts_with("HTTP/1.1 200 "));
-    assert_eq!(body["status"], "pending_verify");
+    assert_eq!(body["data"]["status"], "pending_verify");
 }
 
 #[test]
@@ -653,8 +677,8 @@ fn deregister_clears_local_enrollment_when_matchmaking_is_unreachable() {
         true,
     );
     assert!(headers.starts_with("HTTP/1.1 200 "));
-    assert_eq!(body["status"], "unregistered");
-    assert!(body["warning"].as_str().is_some());
+    assert_eq!(body["data"]["status"], "unregistered");
+    assert!(body["data"]["warning"].as_str().is_some());
     let (headers, _) = request_json(
         "POST",
         server.control,
@@ -676,7 +700,7 @@ fn deregister_clears_local_enrollment_when_matchmaking_is_unreachable() {
         false,
     );
     assert!(headers.starts_with("HTTP/1.1 200 "));
-    assert_eq!(body["status"], "unregistered");
+    assert_eq!(body["data"]["status"], "unregistered");
 }
 
 #[test]
@@ -708,7 +732,7 @@ fn profile_is_validated_stored_and_editable() {
     );
     assert!(headers.starts_with("HTTP/1.1 201 "));
     let (headers, session) = login(&server, "player1", "player-pass");
-    assert_eq!(session["display_name"], "Player One");
+    assert_eq!(session["data"]["display_name"], "Player One");
     let cookie = cookie_from(&headers);
 
     let change = r#"{"display_name":"Nguyễn Hưng","email":"hung@example.test"}"#;
@@ -719,14 +743,17 @@ fn profile_is_validated_stored_and_editable() {
     let (headers, _) = send("PATCH", "/admin/api/profile", change, Some(&cookie), true);
     assert!(headers.starts_with("HTTP/1.1 204 "));
     let (_, me) = send("GET", "/admin/api/me", "", Some(&cookie), false);
-    assert_eq!(me["display_name"], "Nguyễn Hưng");
-    assert_eq!(me["email"], "hung@example.test");
+    assert_eq!(me["data"]["display_name"], "Nguyễn Hưng");
+    assert_eq!(me["data"]["email"], "hung@example.test");
 
     let (headers, _) = login(&server, "relayroot", "root-pass-1");
     let root = cookie_from(&headers);
     let (_, pending) = send("GET", "/admin/api/accounts/pending", "", Some(&root), false);
-    assert_eq!(pending["accounts"][0]["display_name"], "Nguyễn Hưng");
-    assert_eq!(pending["accounts"][0]["email"], "hung@example.test");
+    assert_eq!(
+        pending["data"]["accounts"][0]["display_name"],
+        "Nguyễn Hưng"
+    );
+    assert_eq!(pending["data"]["accounts"][0]["email"], "hung@example.test");
 }
 
 #[test]
@@ -755,15 +782,15 @@ fn account_lists_are_paged() {
     };
 
     let all = list("");
-    assert_eq!(all["total"], 3);
-    assert_eq!(all["per_page"], 20);
-    assert_eq!(all["accounts"].as_array().map(Vec::len), Some(3));
+    assert_eq!(all["data"]["total"], 3);
+    assert_eq!(all["data"]["per_page"], 20);
+    assert_eq!(all["data"]["accounts"].as_array().map(Vec::len), Some(3));
     let second = list("?page=2&per_page=2");
-    assert_eq!(second["total"], 3);
-    assert_eq!(second["accounts"].as_array().map(Vec::len), Some(1));
+    assert_eq!(second["data"]["total"], 3);
+    assert_eq!(second["data"]["accounts"].as_array().map(Vec::len), Some(1));
     assert_eq!(
-        list("?page=9&per_page=2")["accounts"],
+        list("?page=9&per_page=2")["data"]["accounts"],
         serde_json::json!([])
     );
-    assert_eq!(list("?per_page=1000")["per_page"], 100);
+    assert_eq!(list("?per_page=1000")["data"]["per_page"], 100);
 }

@@ -184,13 +184,15 @@ async function api(path, options = {}) {
   const text = await response.text();
   let data = null;
   if (text) {
-    try { data = JSON.parse(text); } catch { data = { message: text }; }
+    try { data = JSON.parse(text); } catch { data = { error_message: text }; }
   }
+  // Success hands callers the envelope's data; failures keep the envelope.
+  if (data && data.success === true) data = data.data;
   return { response, data };
 }
 
 function errorMessage(data, fallback) {
-  return (data && (data.message || data.error_message)) || fallback;
+  return (data && data.error_message) || fallback;
 }
 
 async function me() {
@@ -460,7 +462,7 @@ function statCard(label, used, max) {
 }
 
 function renderHealth(health) {
-  const data = health.data || {};
+  const data = health || {};
   $("health-status").innerHTML = healthBadge(data.status);
   $("health").innerHTML = [
     statCard("Matches", data.active_matches, data.max_matches),

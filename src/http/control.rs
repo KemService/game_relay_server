@@ -20,7 +20,12 @@ use crate::{
     room::{AcceptedMatch, MatchMember, RoomError},
 };
 
-use super::{PublicState, admin, lifecycle::Operation, listeners::ApplyError};
+use super::{
+    PublicState, admin,
+    lifecycle::Operation,
+    listeners::ApplyError,
+    reply::{envelope_failures, error, ok},
+};
 
 pub(super) fn router(state: Arc<PublicState>) -> Router {
     Router::new()
@@ -48,6 +53,7 @@ pub(super) fn router(state: Arc<PublicState>) -> Router {
             post(verify).layer(DefaultBodyLimit::max(512)),
         )
         .merge(admin::router(Arc::clone(&state)))
+        .layer(middleware::map_response(envelope_failures))
         .with_state(state)
 }
 
@@ -68,14 +74,6 @@ struct AcceptPlayer {
     is_bot: bool,
     is_room_master: bool,
     join_token: String,
-}
-
-#[derive(Serialize)]
-struct Envelope<T> {
-    success: bool,
-    code: &'static str,
-    message: &'static str,
-    data: Option<T>,
 }
 
 async fn accept(State(state): State<Arc<PublicState>>, request: Request) -> Response {
@@ -121,13 +119,7 @@ async fn accept(State(state): State<Arc<PublicState>>, request: Request) -> Resp
         return error(StatusCode::CONFLICT, "DRAINING", "Server is draining");
     }
     match state.rooms.accept_match(admin, match_id, members, response) {
-        Ok(data) => Json(Envelope {
-            success: true,
-            code: "OK",
-            message: "Match accepted",
-            data: Some(data),
-        })
-        .into_response(),
+        Ok(data) => ok(data),
         Err(RoomError::ServerFull) => error(StatusCode::CONFLICT, "SERVER_FULL", "Server is full"),
         Err(RoomError::Draining) => error(StatusCode::CONFLICT, "DRAINING", "Server is draining"),
         Err(RoomError::InvalidAllocation | RoomError::AlreadyAllocated) => invalid(),
@@ -225,33 +217,28 @@ struct Health {
     status: &'static str,
 }
 
-async fn health(State(state): State<Arc<PublicState>>) -> Json<Envelope<Health>> {
+async fn health(State(state): State<Arc<PublicState>>) -> Response {
     let max_matches = state.admin().max_rooms;
     let health = state.rooms.health();
-    Json(Envelope {
-        success: true,
-        code: "OK",
-        message: "Healthy",
-        data: Some(Health {
-            active_matches: health.counts.active_matches,
-            player_count: health.counts.player_count,
-            bot_count: health.counts.bot_count,
-            max_matches,
-            max_players: state.admin().max_players,
-            max_bots: state.admin().max_bots,
-            status: if health.draining {
-                "DRAINING"
-            } else if health.reserved_rooms >= max_matches || health.players_full {
-                "FULL"
-            } else {
-                "READY"
-            },
-        }),
+    ok(Health {
+        active_matches: health.counts.active_matches,
+        player_count: health.counts.player_count,
+        bot_count: health.counts.bot_count,
+        max_matches,
+        max_players: state.admin().max_players,
+        max_bots: state.admin().max_bots,
+        status: if health.draining {
+            "DRAINING"
+        } else if health.reserved_rooms >= max_matches || health.players_full {
+            "FULL"
+        } else {
+            "READY"
+        },
     })
 }
 
-async fn get_config(State(state): State<Arc<PublicState>>) -> Json<AdminConfig> {
-    Json(state.admin())
+async fn get_config(State(state): State<Arc<PublicState>>) -> Response {
+    ok(state.admin())
 }
 
 #[derive(Serialize)]
@@ -280,7 +267,7 @@ async fn patch_config(State(state): State<Arc<PublicState>>, request: Request) -
     match state.store.patch_admin(&body).await {
         Ok(config) => {
             state.apply_admin_runtime();
-            Json(ConfigResponse { config }).into_response()
+            ok(ConfigResponse { config })
         }
         Err(StoreError::InvalidPatch) => invalid(),
         Err(StoreError::UnknownAdminKey | StoreError::InvalidAdminValue) => error(
@@ -517,17 +504,4 @@ fn invalid() -> Response {
         "INVALID_REQUEST",
         "Invalid request",
     )
-}
-
-fn error(status: StatusCode, code: &'static str, message: &'static str) -> Response {
-    (
-        status,
-        Json(Envelope::<()> {
-            success: false,
-            code,
-            message,
-            data: None,
-        }),
-    )
-        .into_response()
 }
