@@ -243,20 +243,23 @@ A body that is not the expected JSON shape may be rejected with a plain-text `40
 
 | Method | Path | Who | Body | Success |
 | --- | --- | --- | --- | --- |
-| `POST` | `/admin/api/register` | Anyone | `{ "username", "password" }` | `201` `{ "success": true, "status": "pending" }` |
+| `POST` | `/admin/api/register` | Anyone | `{ "username", "password", "display_name", "email" }` | `201` `{ "success": true, "status": "pending" }` |
 | `POST` | `/admin/api/login` | Anyone | `{ "username", "password" }` | `200`, account |
 | `POST` | `/admin/api/logout` | Anyone | none | `204` |
 | `GET` | `/admin/api/me` | Signed in | | `200`, account |
+| `PATCH` | `/admin/api/profile` | Signed in | `{ "display_name", "email" }` | `204` |
 | `POST` | `/admin/api/password` | Signed in | `{ "current_password", "new_password" }` | `204` |
-| `GET` | `/admin/api/accounts` | Root | | `200` `{ "accounts": [ … ] }` |
-| `GET` | `/admin/api/accounts/pending` | Root | | `200` `{ "accounts": [ … ] }` |
+| `GET` | `/admin/api/accounts` | Root | | `200` `{ "accounts": [ … ], "total", "page", "per_page" }` |
+| `GET` | `/admin/api/accounts/pending` | Root | | `200` `{ "accounts": [ … ], "total", "page", "per_page" }` |
 | `POST` | `/admin/api/accounts/{username}/approve` | Root | `{ "permission": "view" \| "edit" }` | `204` |
 | `PATCH` | `/admin/api/accounts/{username}/permission` | Root | `{ "permission": "view" \| "edit" }` | `204` |
 | `POST` | `/admin/api/accounts/{username}/disable` | Root | none | `204` |
 | `POST` | `/admin/api/accounts/{username}/enable` | Root | none | `204` |
 | `DELETE` | `/admin/api/accounts/{username}` | Root | none | `204` |
 
-An account is `{ "username", "is_root", "status", "permission" }`; list entries also have `created_at`.
+Both lists accept `?page=` (from 1) and `?per_page=` (default 20, at most 100). `total` counts every page.
+
+An account is `{ "username", "display_name", "email", "is_root", "status", "permission" }`; list entries also have `created_at`.
 
 ### Matchmaking endpoints
 

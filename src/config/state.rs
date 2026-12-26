@@ -23,7 +23,7 @@ const DB_FILE: &str = "relay.sqlite";
 const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 const WRITE_QUEUE: usize = 64;
 const READ_POOL: usize = 4;
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError {
@@ -626,7 +626,9 @@ fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
                 is_root INTEGER NOT NULL,
                 status TEXT NOT NULL,
                 permission TEXT,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                display_name TEXT NOT NULL DEFAULT '',
+                email TEXT NOT NULL DEFAULT ''
              );
              CREATE TABLE IF NOT EXISTS admin_sessions (
                 token TEXT PRIMARY KEY,

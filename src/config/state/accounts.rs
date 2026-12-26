@@ -32,6 +32,8 @@ pub enum AdminPermission {
 #[derive(Clone, Debug, Serialize)]
 pub struct AdminAccount {
     pub username: String,
+    pub display_name: String,
+    pub email: String,
     pub is_root: bool,
     pub status: AccountStatus,
     pub permission: Option<AdminPermission>,
@@ -41,6 +43,8 @@ pub struct AdminAccount {
 #[derive(Clone, Debug)]
 pub struct AdminSession {
     pub username: String,
+    pub display_name: String,
+    pub email: String,
     pub is_root: bool,
     pub status: AccountStatus,
     pub permission: Option<AdminPermission>,
@@ -50,6 +54,8 @@ pub struct AdminSession {
 pub enum AccountError {
     InvalidUsername,
     InvalidPassword,
+    InvalidDisplayName,
+    InvalidEmail,
     UsernameTaken,
     InvalidCredentials,
     Disabled,
@@ -64,6 +70,8 @@ impl fmt::Display for AccountError {
         formatter.write_str(match self {
             Self::InvalidUsername => "Username is invalid.",
             Self::InvalidPassword => "Password is invalid.",
+            Self::InvalidDisplayName => "Display name is invalid.",
+            Self::InvalidEmail => "Email is invalid.",
             Self::UsernameTaken => "Username is already registered.",
             Self::InvalidCredentials => "Invalid username or password.",
             Self::Disabled => "Account is disabled.",
@@ -95,6 +103,29 @@ pub(super) fn valid_username(username: &str) -> bool {
 
 pub(super) fn valid_password(password: &str) -> bool {
     (8..=128).contains(&password.len())
+}
+
+/// Trims both profile fields and checks them.
+fn profile(display_name: &str, email: &str) -> Result<(String, String), AccountError> {
+    let display_name = display_name.trim();
+    if !(1..=64).contains(&display_name.chars().count())
+        || display_name.chars().any(char::is_control)
+    {
+        return Err(AccountError::InvalidDisplayName);
+    }
+    let email = email.trim();
+    let well_formed = email.len() <= 254
+        && !email.chars().any(|c| c.is_whitespace() || c.is_control())
+        && email.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && !domain.contains('@')
+                && domain.contains('.')
+                && domain.split('.').all(|label| !label.is_empty())
+        });
+    if !well_formed {
+        return Err(AccountError::InvalidEmail);
+    }
+    Ok((display_name.to_owned(), email.to_owned()))
 }
 
 pub(super) fn now_rfc3339() -> String {
@@ -168,6 +199,8 @@ impl ConfigStore {
         &self,
         username: &str,
         password: &str,
+        display_name: &str,
+        email: &str,
     ) -> Result<(), AccountError> {
         if !valid_username(username) {
             return Err(AccountError::InvalidUsername);
@@ -175,6 +208,7 @@ impl ConfigStore {
         if !valid_password(password) {
             return Err(AccountError::InvalidPassword);
         }
+        let (display_name, email) = profile(display_name, email)?;
         let username = username.to_owned();
         let password_hash = hash_password(password).await?;
         self.write_account(move |connection| {
@@ -191,9 +225,10 @@ impl ConfigStore {
             }
             let inserted = connection.execute(
                 "INSERT INTO admin_accounts
-                    (username, password_hash, is_root, status, permission, created_at)
-                 VALUES (?1, ?2, 0, 'pending', NULL, ?3)",
-                params![username, password_hash, now_rfc3339()],
+                    (username, password_hash, is_root, status, permission, created_at,
+                     display_name, email)
+                 VALUES (?1, ?2, 0, 'pending', NULL, ?3, ?4, ?5)",
+                params![username, password_hash, now_rfc3339(), display_name, email],
             );
             match inserted {
                 Ok(_) => Ok(()),
@@ -223,7 +258,7 @@ impl ConfigStore {
                 move |connection| {
                     connection
                         .query_row(
-                            "SELECT password_hash, is_root, status, permission
+                            "SELECT password_hash, is_root, status, permission, display_name, email
                              FROM admin_accounts WHERE username = ?1",
                             params![username],
                             |row| {
@@ -232,6 +267,8 @@ impl ConfigStore {
                                     row.get::<_, i64>(1)? != 0,
                                     row.get::<_, String>(2)?,
                                     row.get::<_, Option<String>>(3)?,
+                                    row.get::<_, String>(4)?,
+                                    row.get::<_, String>(5)?,
                                 ))
                             },
                         )
@@ -240,7 +277,7 @@ impl ConfigStore {
                 }
             })
             .await?;
-        let Some((password_hash, is_root, status, permission)) = record else {
+        let Some((password_hash, is_root, status, permission, display_name, email)) = record else {
             let _ = hash_password(password).await;
             return Err(AccountError::InvalidCredentials);
         };
@@ -253,6 +290,8 @@ impl ConfigStore {
         }
         let session = AdminSession {
             username: username.clone(),
+            display_name,
+            email,
             is_root,
             status,
             permission: parse_permission(permission)?,
@@ -304,7 +343,8 @@ impl ConfigStore {
         self.read_account(move |connection| {
             let row = connection
                 .query_row(
-                    "SELECT a.username, a.is_root, a.status, a.permission, s.expires_at
+                    "SELECT a.username, a.is_root, a.status, a.permission, s.expires_at,
+                            a.display_name, a.email
                      FROM admin_sessions s
                      JOIN admin_accounts a ON a.username = s.username
                      WHERE s.token = ?1",
@@ -316,12 +356,16 @@ impl ConfigStore {
                             row.get::<_, String>(2)?,
                             row.get::<_, Option<String>>(3)?,
                             row.get::<_, i64>(4)?,
+                            row.get::<_, String>(5)?,
+                            row.get::<_, String>(6)?,
                         ))
                     },
                 )
                 .optional()
                 .map_err(|_| AccountError::ReadFailed)?;
-            let Some((username, is_root, status, permission, expires_at)) = row else {
+            let Some((username, is_root, status, permission, expires_at, display_name, email)) =
+                row
+            else {
                 return Ok(None);
             };
             if expires_at <= now_unix() {
@@ -333,10 +377,36 @@ impl ConfigStore {
             }
             Ok(Some(AdminSession {
                 username,
+                display_name,
+                email,
                 is_root,
                 status,
                 permission: parse_permission(permission)?,
             }))
+        })
+        .await
+    }
+
+    pub async fn update_profile(
+        &self,
+        username: &str,
+        display_name: &str,
+        email: &str,
+    ) -> Result<(), AccountError> {
+        let (display_name, email) = profile(display_name, email)?;
+        let username = username.to_owned();
+        self.write_account(move |connection| {
+            let updated = connection
+                .execute(
+                    "UPDATE admin_accounts SET display_name = ?1, email = ?2 WHERE username = ?3",
+                    params![display_name, email, username],
+                )
+                .map_err(|_| AccountError::WriteFailed)?;
+            if updated == 0 {
+                Err(AccountError::NotFound)
+            } else {
+                Ok(())
+            }
         })
         .await
     }
@@ -397,44 +467,66 @@ impl ConfigStore {
         .await
     }
 
-    pub async fn list_accounts(&self, pending: bool) -> Result<Vec<AdminAccount>, AccountError> {
+    /// One page of accounts and the number of accounts across all pages. `page` starts at 1.
+    pub async fn list_accounts(
+        &self,
+        pending: bool,
+        page: u32,
+        per_page: u32,
+    ) -> Result<(Vec<AdminAccount>, u64), AccountError> {
+        let offset = i64::from(page.saturating_sub(1)) * i64::from(per_page);
         self.read_account(move |connection| {
-            let sql = if pending {
-                "SELECT username, is_root, status, permission, created_at
-                 FROM admin_accounts WHERE status = 'pending' ORDER BY created_at, username"
+            let count_sql = if pending {
+                "SELECT COUNT(*) FROM admin_accounts WHERE status = 'pending'"
             } else {
-                "SELECT username, is_root, status, permission, created_at
+                "SELECT COUNT(*) FROM admin_accounts
+                 WHERE is_root = 0 AND status IN ('active', 'disabled')"
+            };
+            let total: i64 = connection
+                .query_row(count_sql, [], |row| row.get(0))
+                .map_err(|_| AccountError::ReadFailed)?;
+            let sql = if pending {
+                "SELECT username, is_root, status, permission, created_at, display_name, email
+                 FROM admin_accounts WHERE status = 'pending' ORDER BY created_at, username
+                 LIMIT ?1 OFFSET ?2"
+            } else {
+                "SELECT username, is_root, status, permission, created_at, display_name, email
                  FROM admin_accounts
                  WHERE is_root = 0 AND status IN ('active', 'disabled')
-                 ORDER BY username"
+                 ORDER BY username
+                 LIMIT ?1 OFFSET ?2"
             };
             let mut statement = connection
                 .prepare(sql)
                 .map_err(|_| AccountError::ReadFailed)?;
             let rows = statement
-                .query_map([], |row| {
+                .query_map(params![per_page, offset], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)? != 0,
                         row.get::<_, String>(2)?,
                         row.get::<_, Option<String>>(3)?,
                         row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
                     ))
                 })
                 .map_err(|_| AccountError::ReadFailed)?;
             let mut accounts = Vec::new();
             for row in rows {
-                let (username, is_root, status, permission, created_at) =
+                let (username, is_root, status, permission, created_at, display_name, email) =
                     row.map_err(|_| AccountError::ReadFailed)?;
                 accounts.push(AdminAccount {
                     username,
+                    display_name,
+                    email,
                     is_root,
                     status: parse_status(&status)?,
                     permission: parse_permission(permission)?,
                     created_at,
                 });
             }
-            Ok(accounts)
+            Ok((accounts, total.unsigned_abs()))
         })
         .await
     }

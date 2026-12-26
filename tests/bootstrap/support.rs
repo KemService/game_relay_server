@@ -80,7 +80,9 @@ pub(super) fn seed_enrollment(
                 is_root INTEGER NOT NULL,
                 status TEXT NOT NULL,
                 permission TEXT,
-                created_at TEXT NOT NULL
+                created_at TEXT NOT NULL,
+                display_name TEXT NOT NULL DEFAULT '',
+                email TEXT NOT NULL DEFAULT ''
              );
              CREATE TABLE IF NOT EXISTS admin_sessions (
                 token TEXT PRIMARY KEY,

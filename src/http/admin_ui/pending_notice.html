@@ -7,30 +7,23 @@
   <link rel="stylesheet" href="/admin/app.css">
 </head>
 <body class="app-layout">
-  <aside class="sidebar">
-    <div class="sidebar-brand">
-      <div class="brand-mark">
-        <p class="brand-kicker">Control plane</p>
-        <strong>Relay Admin</strong>
-      </div>
-      <button type="button" class="ghost nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="nav">Menu</button>
-    </div>
-    <nav id="nav" class="sidebar-nav"></nav>
-    <div class="sidebar-user" id="session-chip"></div>
-  </aside>
+  <aside class="sidebar" id="sidebar"></aside>
   <div class="app-main">
-    <header class="page-header">
-      <h1>Pending approval</h1>
-    </header>
     <main>
-      <section class="card">
+      <header class="page-header">
+        <div>
+          <h1>Pending approval</h1>
+          <p>Your account is not active yet.</p>
+        </div>
+      </header>
+      <p class="error" id="error" role="alert"></p>
+      <section class="card narrow">
         <h2>Your account is waiting for approval</h2>
         <p>Root must approve the account and assign view or edit permission before you can open the operations pages.</p>
-        <p><a href="/admin/password">Change password</a></p>
+        <p><a href="/admin/profile">Edit my profile</a> · <a href="/admin/password">Change password</a></p>
       </section>
     </main>
   </div>
-  <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/admin/app.js"></script>
 </body>
 </html>

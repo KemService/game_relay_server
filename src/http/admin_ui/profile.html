@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>My profile · Relay Admin</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body class="app-layout">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="app-main">
+    <main>
+      <header class="page-header">
+        <div>
+          <h1>My profile</h1>
+          <p>The name and email shown to administrators.</p>
+        </div>
+      </header>
+      <p class="error" id="error" role="alert"></p>
+      <section class="card narrow">
+        <form id="profile-form">
+          <label for="username">Username</label>
+          <input id="username" name="username" readonly>
+          <label for="display_name">Display name</label>
+          <input id="display_name" name="display_name" type="text" autocomplete="name" maxlength="64" required>
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" autocomplete="email" maxlength="254" required>
+          <button type="submit">Save profile</button>
+        </form>
+      </section>
+    </main>
+  </div>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

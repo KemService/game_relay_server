@@ -18,7 +18,7 @@ Successful login sets cookie `relay_admin` (`HttpOnly`, `SameSite=Strict`, `Path
 
 Login is limited to 30 attempts per client IP per minute.
 
-Usernames are 3–32 characters: ASCII letters, digits, `.`, `_`, or `-`. Passwords are 8–128 characters.
+Usernames are 3–32 characters: ASCII letters, digits, `.`, `_`, or `-`. Passwords are 8–128 characters. Display names are 1–64 characters. Email addresses are at most 254 characters, need not be unique, and are not verified. Sign-in uses the username.
 
 ## Accounts
 
@@ -34,9 +34,9 @@ Usernames are 3–32 characters: ASCII letters, digits, `.`, `_`, or `-`. Passwo
 | `edit` | View and change configuration, Matchmaking, drain/resume, lifecycle |
 | `view` | Read dashboard, configuration, and Matchmaking status |
 
-Self-registration is at `/admin/register`. Pending users land on `/admin/pending-notice`. Root approves, sets permission, disables, enables, or deletes accounts on `/admin/accounts` and `/admin/pending`. Root cannot be removed through those account actions.
+Self-registration is at `/admin/register` and asks for a username, display name, email and password. Pending users land on `/admin/pending-notice`. Root approves, sets permission, disables, enables, or deletes accounts on `/admin/accounts` and `/admin/signup-requests`. Both lists show 20 accounts a page. Root cannot be removed through those account actions.
 
-Any signed-in user can change their own password at `/admin/password`.
+Any signed-in user can edit their display name and email at `/admin/profile` and change their password at `/admin/password`. The root account starts with both empty until they are saved on the profile page.
 
 State-changing Admin requests must include an `Origin` that matches the request `Host` (`http://` or `https://`). A missing or mismatched Origin is `403`.
 
@@ -47,17 +47,18 @@ State-changing Admin requests must include an `Origin` that matches the request 
 | `/admin/login` | Sign in |
 | `/admin/register` | Request an account |
 | `/admin/pending-notice` | Waiting for approval |
-| `/admin` | Health and lifecycle controls |
+| `/admin` | Dashboard: health, transports and lifecycle controls |
 | `/admin/configuration` | Room and timeout policy |
 | `/admin/transports` | WebSocket, TCP and KCP listeners |
 | `/admin/matchmaking` | Matchmaking connection and registration |
 | `/admin/accounts` | Account list (root) |
-| `/admin/pending` | Pending approvals (root) |
+| `/admin/signup-requests` | Sign-up requests (root) |
+| `/admin/profile` | Edit display name and email |
 | `/admin/password` | Change password |
 
 ## Dashboard
 
-`/admin` shows instance health from `/internal/health`:
+`/admin` refreshes every 5 seconds while the tab is visible. It shows usage bars for matches, players and bots, the state and connection count of each transport, and instance health from `/internal/health`:
 
 - `active_matches`, `player_count`, `bot_count`
 - `max_matches`, `max_players`, `max_bots`

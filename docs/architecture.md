@@ -119,7 +119,7 @@ The HTTP contract is in [admin/api.md](admin/api.md#matchmaking-contract).
 | `matchmaking_settings` | Matchmaking connection settings |
 | `enrollment` | `verification_code`, `server_secret`, submitted flag |
 | `admission` | Drain flag |
-| `admin_accounts`, `admin_sessions` | Operators and their sessions |
+| `admin_accounts`, `admin_sessions` | Operators, their display name and email, and sessions |
 | `schema_migrations` | Schema version |
 
 Rooms, tokens and accepted match IDs are lost on restart.

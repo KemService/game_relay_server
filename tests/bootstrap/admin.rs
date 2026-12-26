@@ -145,7 +145,7 @@ fn pending_view_edit_and_root_account_flow() {
         "POST",
         server.control,
         "/admin/api/register",
-        r#"{"username":"relayroot","password":"another-pass"}"#,
+        r#"{"username":"relayroot","password":"another-pass","display_name":"Relayroot","email":"relayroot@example.test"}"#,
         None,
         None,
         false,
@@ -156,7 +156,7 @@ fn pending_view_edit_and_root_account_flow() {
         "POST",
         server.control,
         "/admin/api/register",
-        r#"{"username":"viewer1","password":"viewer-pass"}"#,
+        r#"{"username":"viewer1","password":"viewer-pass","display_name":"Viewer1","email":"viewer1@example.test"}"#,
         None,
         None,
         false,
@@ -290,7 +290,7 @@ fn pending_view_edit_and_root_account_flow() {
         "POST",
         server.control,
         "/admin/api/register",
-        r#"{"username":"editor1","password":"editor-pass"}"#,
+        r#"{"username":"editor1","password":"editor-pass","display_name":"Editor1","email":"editor1@example.test"}"#,
         None,
         None,
         false,
@@ -488,7 +488,7 @@ fn admin_matchmaking_get_hides_secrets_and_view_cannot_patch() {
         "POST",
         server.control,
         "/admin/api/register",
-        r#"{"username":"viewer1","password":"viewer-pass"}"#,
+        r#"{"username":"viewer1","password":"viewer-pass","display_name":"Viewer1","email":"viewer1@example.test"}"#,
         None,
         None,
         false,
@@ -677,4 +677,93 @@ fn deregister_clears_local_enrollment_when_matchmaking_is_unreachable() {
     );
     assert!(headers.starts_with("HTTP/1.1 200 "));
     assert_eq!(body["status"], "unregistered");
+}
+
+#[test]
+fn profile_is_validated_stored_and_editable() {
+    let data = tempdir().expect("create test state directory");
+    let server = start_direct(&data);
+    let send = |method: &str, path: &str, body: &str, cookie: Option<&str>, origin: bool| {
+        request_json(method, server.control, path, body, None, cookie, origin)
+    };
+
+    for body in [
+        r#"{"username":"player1","password":"player-pass"}"#,
+        r#"{"username":"player1","password":"player-pass","display_name":"   ","email":"a@example.test"}"#,
+        r#"{"username":"player1","password":"player-pass","display_name":"One","email":"a@localhost"}"#,
+    ] {
+        let (headers, _) = send("POST", "/admin/api/register", body, None, false);
+        assert!(
+            headers.starts_with("HTTP/1.1 400 ") || headers.starts_with("HTTP/1.1 422 "),
+            "{body}"
+        );
+    }
+
+    let (headers, _) = send(
+        "POST",
+        "/admin/api/register",
+        r#"{"username":"player1","password":"player-pass","display_name":" Player One ","email":"one@example.test"}"#,
+        None,
+        false,
+    );
+    assert!(headers.starts_with("HTTP/1.1 201 "));
+    let (headers, session) = login(&server, "player1", "player-pass");
+    assert_eq!(session["display_name"], "Player One");
+    let cookie = cookie_from(&headers);
+
+    let change = r#"{"display_name":"Nguyễn Hưng","email":"hung@example.test"}"#;
+    let (headers, _) = send("PATCH", "/admin/api/profile", change, Some(&cookie), false);
+    assert!(headers.starts_with("HTTP/1.1 403 "));
+    let (headers, _) = send("PATCH", "/admin/api/profile", change, None, true);
+    assert!(headers.starts_with("HTTP/1.1 401 "));
+    let (headers, _) = send("PATCH", "/admin/api/profile", change, Some(&cookie), true);
+    assert!(headers.starts_with("HTTP/1.1 204 "));
+    let (_, me) = send("GET", "/admin/api/me", "", Some(&cookie), false);
+    assert_eq!(me["display_name"], "Nguyễn Hưng");
+    assert_eq!(me["email"], "hung@example.test");
+
+    let (headers, _) = login(&server, "relayroot", "root-pass-1");
+    let root = cookie_from(&headers);
+    let (_, pending) = send("GET", "/admin/api/accounts/pending", "", Some(&root), false);
+    assert_eq!(pending["accounts"][0]["display_name"], "Nguyễn Hưng");
+    assert_eq!(pending["accounts"][0]["email"], "hung@example.test");
+}
+
+#[test]
+fn account_lists_are_paged() {
+    let data = tempdir().expect("create test state directory");
+    let server = start_direct(&data);
+    for name in ["user1", "user2", "user3"] {
+        let body = format!(
+            r#"{{"username":"{name}","password":"user-pass-1","display_name":"{name}","email":"{name}@example.test"}}"#
+        );
+        let (headers, _) = request_json(
+            "POST",
+            server.control,
+            "/admin/api/register",
+            &body,
+            None,
+            None,
+            false,
+        );
+        assert!(headers.starts_with("HTTP/1.1 201 "));
+    }
+    let cookie = login_cookie(&server);
+    let list = |query: &str| {
+        let path = format!("/admin/api/accounts/pending{query}");
+        request_json("GET", server.control, &path, "", None, Some(&cookie), false).1
+    };
+
+    let all = list("");
+    assert_eq!(all["total"], 3);
+    assert_eq!(all["per_page"], 20);
+    assert_eq!(all["accounts"].as_array().map(Vec::len), Some(3));
+    let second = list("?page=2&per_page=2");
+    assert_eq!(second["total"], 3);
+    assert_eq!(second["accounts"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        list("?page=9&per_page=2")["accounts"],
+        serde_json::json!([])
+    );
+    assert_eq!(list("?per_page=1000")["per_page"], 100);
 }

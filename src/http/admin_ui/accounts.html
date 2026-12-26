@@ -7,49 +7,30 @@
   <link rel="stylesheet" href="/admin/app.css">
 </head>
 <body class="app-layout">
-  <aside class="sidebar">
-    <div class="sidebar-brand">
-      <div class="brand-mark">
-        <p class="brand-kicker">Control plane</p>
-        <strong>Relay Admin</strong>
-      </div>
-      <button type="button" class="ghost nav-toggle" id="nav-toggle" aria-expanded="false" aria-controls="nav">Menu</button>
-    </div>
-    <nav id="nav" class="sidebar-nav"></nav>
-    <div class="sidebar-user" id="session-chip"></div>
-  </aside>
+  <aside class="sidebar" id="sidebar"></aside>
   <div class="app-main">
-    <header class="page-header">
-      <h1>Accounts</h1>
-    </header>
     <main>
-      <p class="error" id="error"></p>
+      <header class="page-header">
+        <div>
+          <h1>Accounts</h1>
+          <p>Who can use this admin site, and what they can do.</p>
+        </div>
+      </header>
+      <p class="error" id="error" role="alert"></p>
       <section class="card">
         <div class="card-head">
           <h2>Approved accounts</h2>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Username</th><th>Permission</th><th>Status</th><th>Actions</th></tr>
-            </thead>
-            <tbody id="accounts"></tbody>
-          </table>
-        </div>
+        <table class="data-table">
+          <thead>
+            <tr><th>Account</th><th>Permission</th><th>Status</th><th>Enabled</th><th>Actions</th></tr>
+          </thead>
+          <tbody id="accounts"></tbody>
+        </table>
+        <div class="pager" id="pager"></div>
       </section>
     </main>
   </div>
-  <div class="modal hidden" id="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
-    <section class="card">
-      <h2 id="confirm-title">Confirm</h2>
-      <p id="confirm-body"></p>
-      <div class="row modal-actions">
-        <button type="button" id="confirm-ok">Confirm</button>
-        <button type="button" class="secondary" id="confirm-cancel">Cancel</button>
-      </div>
-    </section>
-  </div>
-  <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/admin/app.js"></script>
 </body>
 </html>

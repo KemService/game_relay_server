@@ -336,7 +336,7 @@ async fn refused_changes_leave_the_settings_alone() {
     }
     assert_eq!(admin.get()["saved"], before);
 
-    let account = r#"{"username":"viewer","password":"viewer-pass-1"}"#;
+    let account = r#"{"username":"viewer","password":"viewer-pass-1","display_name":"Viewer","email":"viewer@example.test"}"#;
     assert_eq!(admin.send("POST", "/admin/api/register", account).0, 201);
     assert_eq!(
         admin

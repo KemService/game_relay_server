@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{ConnectInfo, DefaultBodyLimit, Path, State},
+    extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{Html, IntoResponse, Response},
     routing::{delete, get, patch, post},
@@ -33,7 +33,8 @@ const CONFIGURATION_HTML: &str = include_str!("admin_ui/configuration.html");
 const MATCHMAKING_HTML: &str = include_str!("admin_ui/matchmaking.html");
 const TRANSPORTS_HTML: &str = include_str!("admin_ui/transports.html");
 const ACCOUNTS_HTML: &str = include_str!("admin_ui/accounts.html");
-const PENDING_HTML: &str = include_str!("admin_ui/pending.html");
+const SIGNUP_REQUESTS_HTML: &str = include_str!("admin_ui/signup_requests.html");
+const PROFILE_HTML: &str = include_str!("admin_ui/profile.html");
 const APP_CSS: &str = include_str!("admin_ui/app.css");
 const APP_JS: &str = include_str!("admin_ui/app.js");
 
@@ -43,17 +44,18 @@ pub(super) fn router(state: Arc<PublicState>) -> Router<Arc<PublicState>> {
         .route("/admin/login", get(login_page))
         .route("/admin/register", get(register_page))
         .route("/admin/password", get(password_page))
+        .route("/admin/profile", get(profile_page))
         .route("/admin/pending-notice", get(pending_notice_page))
         .route("/admin/configuration", get(configuration_page))
         .route("/admin/matchmaking", get(matchmaking_page))
         .route("/admin/transports", get(transports_page))
         .route("/admin/accounts", get(accounts_page))
-        .route("/admin/pending", get(pending_page))
+        .route("/admin/signup-requests", get(signup_requests_page))
         .route("/admin/app.css", get(css))
         .route("/admin/app.js", get(js))
         .route(
             "/admin/api/register",
-            post(register).layer(DefaultBodyLimit::max(512)),
+            post(register).layer(DefaultBodyLimit::max(2048)),
         )
         .route(
             "/admin/api/login",
@@ -61,6 +63,10 @@ pub(super) fn router(state: Arc<PublicState>) -> Router<Arc<PublicState>> {
         )
         .route("/admin/api/logout", post(logout))
         .route("/admin/api/me", get(me))
+        .route(
+            "/admin/api/profile",
+            patch(update_profile).layer(DefaultBodyLimit::max(2048)),
+        )
         .route(
             "/admin/api/password",
             post(change_password).layer(DefaultBodyLimit::max(512)),
@@ -113,6 +119,9 @@ async fn login_page() -> Html<&'static str> {
 async fn register_page() -> Html<&'static str> {
     Html(REGISTER_HTML)
 }
+async fn profile_page() -> Html<&'static str> {
+    Html(PROFILE_HTML)
+}
 async fn password_page() -> Html<&'static str> {
     Html(PASSWORD_HTML)
 }
@@ -134,8 +143,8 @@ async fn transports_page() -> Html<&'static str> {
 async fn accounts_page() -> Html<&'static str> {
     Html(ACCOUNTS_HTML)
 }
-async fn pending_page() -> Html<&'static str> {
-    Html(PENDING_HTML)
+async fn signup_requests_page() -> Html<&'static str> {
+    Html(SIGNUP_REQUESTS_HTML)
 }
 async fn css() -> impl IntoResponse {
     ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], APP_CSS)
@@ -156,6 +165,22 @@ struct Credentials {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Registration {
+    username: String,
+    password: String,
+    display_name: String,
+    email: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Profile {
+    display_name: String,
+    email: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PasswordChange {
     current_password: String,
     new_password: String,
@@ -170,14 +195,38 @@ struct PermissionBody {
 #[derive(Serialize)]
 struct MeResponse {
     username: String,
+    display_name: String,
+    email: String,
     status: AccountStatus,
     permission: Option<AdminPermission>,
     is_root: bool,
 }
 
+impl From<AdminSession> for MeResponse {
+    fn from(session: AdminSession) -> Self {
+        Self {
+            username: session.username,
+            display_name: session.display_name,
+            email: session.email,
+            status: session.status,
+            permission: session.permission,
+            is_root: session.is_root,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct AccountsResponse {
     accounts: Vec<AdminAccount>,
+    total: u64,
+    page: u32,
+    per_page: u32,
+}
+
+#[derive(Deserialize)]
+struct PageQuery {
+    page: Option<u32>,
+    per_page: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -190,7 +239,7 @@ struct ErrorBody {
 async fn register(
     State(state): State<Arc<PublicState>>,
     ConnectInfo(address): ConnectInfo<SocketAddr>,
-    Json(body): Json<Credentials>,
+    Json(body): Json<Registration>,
 ) -> Response {
     if !state.allow_auth(address.ip()) {
         return api_error(
@@ -201,7 +250,12 @@ async fn register(
     }
     match state
         .store
-        .register_account(&body.username, &body.password)
+        .register_account(
+            &body.username,
+            &body.password,
+            &body.display_name,
+            &body.email,
+        )
         .await
     {
         Ok(()) => (
@@ -234,13 +288,7 @@ async fn login(
         .await
     {
         Ok((session, token)) => {
-            let mut response = Json(MeResponse {
-                username: session.username,
-                status: session.status,
-                permission: session.permission,
-                is_root: session.is_root,
-            })
-            .into_response();
+            let mut response = Json(MeResponse::from(session)).into_response();
             if let Ok(cookie) = HeaderValue::from_str(&session_cookie(&token, SESSION_TTL_SECS)) {
                 response.headers_mut().insert(header::SET_COOKIE, cookie);
             }
@@ -263,14 +311,30 @@ async fn logout(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Re
 
 async fn me(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
     match require_session(&state, &headers).await {
-        Ok(session) => Json(MeResponse {
-            username: session.username,
-            status: session.status,
-            permission: session.permission,
-            is_root: session.is_root,
-        })
-        .into_response(),
+        Ok(session) => Json(MeResponse::from(session)).into_response(),
         Err(response) => response,
+    }
+}
+
+async fn update_profile(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    Json(body): Json<Profile>,
+) -> Response {
+    let session = match require_session(&state, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if !same_origin(&headers) {
+        return api_error(StatusCode::FORBIDDEN, "FORBIDDEN", "Forbidden");
+    }
+    match state
+        .store
+        .update_profile(&session.username, &body.display_name, &body.email)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => account_error(error),
     }
 }
 
@@ -304,22 +368,41 @@ async fn change_password(
     }
 }
 
-async fn list_accounts(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require_root(&state, &headers).await {
-        return response;
-    }
-    match state.store.list_accounts(false).await {
-        Ok(accounts) => Json(AccountsResponse { accounts }).into_response(),
-        Err(error) => account_error(error),
-    }
+async fn list_accounts(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    Query(query): Query<PageQuery>,
+) -> Response {
+    accounts_page_of(&state, &headers, query, false).await
 }
 
-async fn list_pending(State(state): State<Arc<PublicState>>, headers: HeaderMap) -> Response {
-    if let Err(response) = require_root(&state, &headers).await {
+async fn list_pending(
+    State(state): State<Arc<PublicState>>,
+    headers: HeaderMap,
+    Query(query): Query<PageQuery>,
+) -> Response {
+    accounts_page_of(&state, &headers, query, true).await
+}
+
+async fn accounts_page_of(
+    state: &PublicState,
+    headers: &HeaderMap,
+    query: PageQuery,
+    pending: bool,
+) -> Response {
+    if let Err(response) = require_root(state, headers).await {
         return response;
     }
-    match state.store.list_accounts(true).await {
-        Ok(accounts) => Json(AccountsResponse { accounts }).into_response(),
+    let page = query.page.unwrap_or(1).max(1);
+    let per_page = query.per_page.unwrap_or(20).clamp(1, 100);
+    match state.store.list_accounts(pending, page, per_page).await {
+        Ok((accounts, total)) => Json(AccountsResponse {
+            accounts,
+            total,
+            page,
+            per_page,
+        })
+        .into_response(),
         Err(error) => account_error(error),
     }
 }
@@ -823,6 +906,16 @@ fn account_error(error: AccountError) -> Response {
             StatusCode::BAD_REQUEST,
             "INVALID_REQUEST",
             "Invalid request",
+        ),
+        AccountError::InvalidDisplayName => api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_REQUEST",
+            "Display name must be 1 to 64 characters",
+        ),
+        AccountError::InvalidEmail => api_error(
+            StatusCode::BAD_REQUEST,
+            "INVALID_REQUEST",
+            "Email address is invalid",
         ),
         AccountError::UsernameTaken => api_error(
             StatusCode::CONFLICT,

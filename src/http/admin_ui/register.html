@@ -8,22 +8,27 @@
 </head>
 <body class="auth-layout">
   <main class="auth-main">
+    <div class="auth-brand"><span class="brand-logo" aria-hidden="true">R</span><strong>Relay Admin</strong></div>
     <section class="card auth-card">
-      <p class="brand-kicker">Relay Admin</p>
       <h1>Create an account</h1>
       <p class="muted">New accounts wait for root approval before they can open the operations pages.</p>
       <form id="register-form">
-        <label for="username">Username</label>
-        <input id="username" name="username" autocomplete="username" required>
-        <label for="password">Password</label>
-        <input id="password" name="password" type="password" autocomplete="new-password" required>
-        <p class="error" id="error"></p>
-        <button type="submit">Register</button>
+          <label for="username">Username</label>
+          <input id="username" name="username" type="text" autocomplete="username" minlength="3" maxlength="32" required>
+          <label for="display_name">Display name</label>
+          <input id="display_name" name="display_name" type="text" autocomplete="name" maxlength="64" required>
+          <label for="email">Email</label>
+          <input id="email" name="email" type="email" autocomplete="email" maxlength="254" required>
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="new-password" minlength="8" maxlength="128" required>
+          <label for="confirm_password">Confirm password</label>
+          <input id="confirm_password" name="confirm_password" type="password" autocomplete="new-password" required>
+          <p class="error" id="error" role="alert"></p>
+          <button type="submit">Register</button>
       </form>
-      <p><a href="/admin/login">Already have an account? Sign in</a></p>
     </section>
+    <p class="auth-link"><a href="/admin/login">Already have an account? Sign in</a></p>
   </main>
-  <div id="toast-root" class="toast-root" aria-live="polite"></div>
   <script src="/admin/app.js"></script>
 </body>
 </html>
