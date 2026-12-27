@@ -751,6 +751,14 @@ fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
              );",
         )
         .map_err(|_| StoreError::WriteFailed)?;
+    if connection
+        .prepare("SELECT user_data FROM match_reports")
+        .is_err()
+    {
+        connection
+            .execute("ALTER TABLE match_reports ADD COLUMN user_data TEXT", [])
+            .map_err(|_| StoreError::WriteFailed)?;
+    }
     let version: Option<i64> = connection
         .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
             row.get(0)
