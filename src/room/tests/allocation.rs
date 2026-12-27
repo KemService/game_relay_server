@@ -112,6 +112,36 @@ async fn accept_replay_keeps_original_ttl_and_drain_only_blocks_new_matches() {
     );
 }
 
+#[tokio::test]
+async fn accept_over_room_limit_is_full_and_reserves_nothing() {
+    let rooms = manager();
+    let admin = AdminConfig {
+        room_max_players: 1,
+        ..AdminConfig::default()
+    };
+    let roster = ["first", "second"]
+        .into_iter()
+        .map(|id| MatchMember {
+            player_id: Some(id.into()),
+            team: 0,
+            preferred: false,
+            token: format!("token-{id}"),
+            data_token: None,
+        })
+        .collect();
+    let response = AcceptedMatch {
+        client_host: "relay.example".into(),
+        client_port: 7778,
+        token_ttl_seconds: 60,
+    };
+    assert!(matches!(
+        rooms.accept_match(admin, "match-1".into(), roster, None, response),
+        Err(RoomError::ServerFull)
+    ));
+    assert_eq!(rooms.reserved_rooms(), 0);
+    assert!(rooms.by_match_token("token-first").is_none());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn both_flows_compete_for_the_same_reserved_player_slots() {
     let rooms = RoomManager {

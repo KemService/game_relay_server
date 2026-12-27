@@ -265,8 +265,13 @@ impl RoomManager {
             }
         }
         let count = remaining.len();
-        if count == 0 || count > usize::from(admin.room_max_players) {
+        if count == 0 {
             return Err(RoomError::InvalidAllocation);
+        }
+        // A capacity limit, not a bad request: Matchmaking tries the next server
+        // without marking this one unresponsive.
+        if count > usize::from(admin.room_max_players) {
+            return Err(RoomError::ServerFull);
         }
         let retention = Duration::from_secs(
             admin

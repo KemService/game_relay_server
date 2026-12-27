@@ -214,7 +214,7 @@ Rules:
 
 - `match_id`, `mode`, `player_id`, `bot_id`: non-blank, at most 255 bytes, no control characters. Unknown fields are rejected.
 - A human has `player_id` and no `bot_id`. A bot has `bot_id`, no `player_id`, and cannot be Master.
-- Between 1 and `ROOM_MAX_PLAYERS` humans, with unique IDs and at most one Master.
+- At least 1 human, with unique IDs and at most one Master. More than `ROOM_MAX_PLAYERS` humans is `409` `SERVER_FULL`.
 - `join_token`: non-blank, at most 1024 bytes, unique on this Relay. Matchmaking generates it and hands it to the game client.
 - `user_data_url`, `data_token` and `data_token_expires_at` are optional. The URL is `http` or `https` without credentials, at most 2048 bytes. A token is at most 1024 printable ASCII bytes.
 
@@ -242,7 +242,7 @@ Success:
 | `400` | `INVALID_REQUEST` | Rules above broken, or token already in use |
 | `401` | `UNAUTHORIZED` | Wrong secret, or still `pending_verify` |
 | `404` | `NOT_FOUND` | Relay is unregistered |
-| `409` | `SERVER_FULL` | No room, player or bot capacity |
+| `409` | `SERVER_FULL` | No room, player or bot capacity, or more humans than `ROOM_MAX_PLAYERS` |
 | `409` | `DRAINING` | Drained or paused |
 | `503` | `SERVICE_UNAVAILABLE` | Stopped, or `CLIENT_HOST` unset |
 
