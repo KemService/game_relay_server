@@ -58,8 +58,11 @@ async fn direct_room_serializes_guest_admission_and_start() {
     let snapshot = room.snapshot().await.expect("snapshot");
     assert_eq!(snapshot.stage, RoomStage::InMatch);
     assert_eq!(snapshot.peers, [master, guest]);
-    assert!(rooms.by_invite_code("1-ABCD").is_none());
-    assert!(rooms.by_room_id(room.id()).is_some());
+    assert!(matches!(
+        rooms.guest_room("1-ABCD"),
+        Err(RoomError::MatchAlreadyStarted)
+    ));
+    assert_eq!(rooms.reserved_rooms(), 1);
 
     // A full peer queue must not delay closure or slot release.
     master_out
@@ -172,7 +175,10 @@ async fn timers_remove_reservations_and_expired_admissions() {
         abandoned.snapshot().await.expect("closed snapshot").stage,
         RoomStage::Closed
     );
-    assert!(rooms.by_invite_code("1-ABCD").is_none());
+    assert!(matches!(
+        rooms.guest_room("1-ABCD"),
+        Err(RoomError::NotFound)
+    ));
     tokio::time::advance(Duration::from_secs(2)).await;
     assert_eq!(
         lobby.snapshot().await.expect("closed snapshot").stage,

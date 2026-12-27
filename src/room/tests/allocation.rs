@@ -170,10 +170,6 @@ async fn both_flows_compete_for_the_same_reserved_player_slots() {
         _ => panic!("only one reservation may succeed"),
     };
     assert_eq!(rooms.reserved_rooms(), 1);
-    assert_eq!(
-        rooms.by_room_id(winner.id()).map(|room| room.id()),
-        Some(winner.id())
-    );
     let (first, second) = tokio::join!(
         winner.close(CloseReason::ServerShutdown),
         winner.close(CloseReason::ServerShutdown)
@@ -181,8 +177,10 @@ async fn both_flows_compete_for_the_same_reserved_player_slots() {
     assert_eq!(first, Ok(()));
     assert_eq!(second, Ok(()));
     assert_eq!(rooms.reserved_rooms(), 0);
-    assert!(rooms.by_room_id(winner.id()).is_none());
-    assert!(rooms.by_invite_code("1-ABCD").is_none());
+    assert!(matches!(
+        rooms.guest_room("1-ABCD"),
+        Err(RoomError::NotFound)
+    ));
     assert!(rooms.by_match_id("match-1").is_none());
     let next = rooms
         .allocate(admin, matchmaking("match-1"))

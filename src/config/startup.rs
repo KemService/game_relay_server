@@ -24,7 +24,6 @@ pub struct StartupConfig {
     pub matchmaking_ca_cert: Option<PathBuf>,
     pub register_retry_max: u32,
     pub master_join_timeout: Duration,
-    pub master_disconnect_policy: MasterDisconnectPolicy,
     pub reconnect_grace: Duration,
     pub pre_master_queue_size: usize,
     pub max_packet_size_bytes: usize,
@@ -33,10 +32,6 @@ pub struct StartupConfig {
     pub max_protocol_violations: u32,
     pub peer_outbound_queue_size: usize,
     pub room_inbox_size: usize,
-}
-
-pub enum MasterDisconnectPolicy {
-    Migrate,
 }
 
 pub struct MatchmakingConfig {
@@ -79,7 +74,6 @@ impl StartupConfig {
             Some(path) if !path.trim().is_empty() => PathBuf::from(path),
             Some(_) => return Err(ConfigError::Invalid("DATA_DIR")),
         };
-        reject_removed()?;
         let bind_ip = bind_ip("BIND_ADDR", IpAddr::V4(Ipv4Addr::UNSPECIFIED))?;
         let http_port = nonzero("HTTP_PORT", 7778)?;
         // Only differs from the WebSocket port behind a proxy or port mapping.
@@ -104,13 +98,10 @@ impl StartupConfig {
         if max_packets_per_sec == 0 || max_packets_per_sec.checked_mul(2).is_none() {
             return Err(ConfigError::Invalid("MAX_PACKETS_PER_SEC"));
         }
-        let master_disconnect_policy = match value("MASTER_DISCONNECT_POLICY")?
-            .as_deref()
-            .unwrap_or("migrate")
-        {
-            "migrate" => MasterDisconnectPolicy::Migrate,
-            _ => return Err(ConfigError::Invalid("MASTER_DISCONNECT_POLICY")),
-        };
+        // Migration is the only policy, so the value is checked and not kept.
+        if value("MASTER_DISCONNECT_POLICY")?.is_some_and(|policy| policy != "migrate") {
+            return Err(ConfigError::Invalid("MASTER_DISCONNECT_POLICY"));
+        }
 
         Ok(Self {
             log_level,
@@ -127,7 +118,6 @@ impl StartupConfig {
             matchmaking_ca_cert,
             register_retry_max,
             master_join_timeout: timeout("MASTER_JOIN_TIMEOUT_SEC", 10)?,
-            master_disconnect_policy,
             reconnect_grace: timeout("RECONNECT_GRACE_SEC", 15)?,
             pre_master_queue_size: nonzero("PRE_MASTER_QUEUE_SIZE", 128)?,
             max_packet_size_bytes,
@@ -420,7 +410,7 @@ fn optional_registration_key(name: &'static str) -> Result<Option<String>, Confi
     }
 }
 
-pub fn valid_registration_key(value: &str) -> bool {
+fn valid_registration_key(value: &str) -> bool {
     value.strip_prefix("mm_reg_").is_some_and(|key| {
         key.len() == 43
             && key
@@ -465,29 +455,6 @@ fn bind_ip(name: &'static str, default: IpAddr) -> Result<IpAddr, ConfigError> {
     match optional(name)? {
         Some(value) => value.parse().map_err(|_| ConfigError::Invalid(name)),
         None => Ok(default),
-    }
-}
-
-/// Old names fail loudly: silently ignoring a listen address could expose Admin.
-fn reject_removed() -> Result<(), ConfigError> {
-    const REMOVED: [(&str, &str); 7] = [
-        ("PUBLIC_LISTEN_ADDR", "BIND_ADDR and HTTP_PORT"),
-        ("PUBLIC_PORT", "HTTP_PORT"),
-        ("CONTROL_LISTEN_ADDR", "CONTROL_BIND_ADDR and CONTROL_PORT"),
-        ("TCP_LISTEN_ADDR", "BIND_ADDR and TCP_PORT"),
-        ("KCP_LISTEN_ADDR", "BIND_ADDR and KCP_PORT"),
-        (
-            "MAX_CONNECTIONS",
-            "WS_MAX_CONNECTIONS, TCP_MAX_CONNECTIONS and KCP_MAX_CONNECTIONS",
-        ),
-        ("KCP_MAX_SESSIONS", "KCP_MAX_CONNECTIONS"),
-    ];
-    match REMOVED
-        .into_iter()
-        .find(|(name, _)| env::var_os(name).is_some())
-    {
-        Some((name, replacement)) => Err(ConfigError::Removed(name, replacement)),
-        None => Ok(()),
     }
 }
 

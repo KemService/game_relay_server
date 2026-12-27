@@ -570,7 +570,7 @@ async fn keeps_match_reports_until_removed() {
 }
 
 #[tokio::test]
-async fn keeps_match_data_with_its_report_and_upgrades_older_databases() {
+async fn keeps_match_data_with_its_report() {
     let directory = tempdir().expect("create test state directory");
     let open = || async {
         ConfigStore::open(
@@ -583,15 +583,6 @@ async fn keeps_match_data_with_its_report_and_upgrades_older_databases() {
     };
     let store = open().await;
     store.add_match_report("old".into()).await.expect("add");
-    drop(store);
-    let database =
-        rusqlite::Connection::open(directory.path().join("relay.sqlite")).expect("open db");
-    database
-        .execute("ALTER TABLE match_reports DROP COLUMN user_data", [])
-        .expect("drop column");
-    drop(database);
-
-    let store = open().await;
     assert_eq!(store.match_data("old".into()).await.expect("read"), None);
     // The data may be saved before or after the report itself.
     for id in ["old", "new"] {
@@ -610,30 +601,4 @@ async fn keeps_match_data_with_its_report_and_upgrades_older_databases() {
             Some(format!("{{\"id\":\"{id}\"}}"))
         );
     }
-}
-
-#[tokio::test]
-async fn takes_the_match_end_url_from_the_seed_for_an_older_database() {
-    let directory = tempdir().expect("create test state directory");
-    drop(
-        ConfigStore::open(
-            directory.path(),
-            AdminConfig::default(),
-            sample_matchmaking(),
-        )
-        .await
-        .expect("open empty store"),
-    );
-    rusqlite::Connection::open(directory.path().join("relay.sqlite"))
-        .expect("open database")
-        .execute_batch("ALTER TABLE matchmaking_settings DROP COLUMN servers_match_end_url")
-        .expect("drop the new column");
-    let store = ConfigStore::open(
-        directory.path(),
-        AdminConfig::default(),
-        sample_matchmaking(),
-    )
-    .await
-    .expect("upgrade");
-    assert_eq!(store.matchmaking_settings(), sample_matchmaking());
 }

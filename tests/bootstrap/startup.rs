@@ -212,18 +212,3 @@ fn client_port_follows_the_websocket_port() {
         server.ws.port()
     );
 }
-
-#[test]
-fn removed_variables_stop_startup() {
-    let data = tempdir().expect("create test state directory");
-    let output = relay(data.path())
-        .env("CONTROL_LISTEN_ADDR", "127.0.0.1:9000")
-        .output()
-        .expect("start Relay with a removed variable");
-
-    assert_eq!(output.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&output.stderr).trim_end(),
-        "[ERROR] CONTROL_LISTEN_ADDR was removed. Use CONTROL_BIND_ADDR and CONTROL_PORT."
-    );
-}

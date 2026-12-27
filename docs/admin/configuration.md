@@ -142,17 +142,3 @@ All are **Seed** values, edited on **Admin > Transports**. At least one transpor
 | `KCP_DATAGRAM_QUEUE_SIZE` | `256` | 1 or more |
 
 While KCP is enabled, `MAX_PACKET_SIZE_BYTES` must be at most `127 * (KCP_MTU - 24)`, which is 174752 at the default MTU. Game clients must use the same `KCP_MTU` limit and timing settings, so tell client developers when you change them.
-
-## Removed names
-
-Startup fails if one of these is set:
-
-| Old name | Use instead |
-| --- | --- |
-| `PUBLIC_LISTEN_ADDR` | `BIND_ADDR` and `HTTP_PORT` |
-| `PUBLIC_PORT` | `HTTP_PORT` |
-| `CONTROL_LISTEN_ADDR` | `CONTROL_BIND_ADDR` and `CONTROL_PORT` |
-| `TCP_LISTEN_ADDR` | `BIND_ADDR` and `TCP_PORT` |
-| `KCP_LISTEN_ADDR` | `BIND_ADDR` and `KCP_PORT` |
-| `MAX_CONNECTIONS` | `WS_MAX_CONNECTIONS`, `TCP_MAX_CONNECTIONS`, `KCP_MAX_CONNECTIONS` |
-| `KCP_MAX_SESSIONS` | `KCP_MAX_CONNECTIONS` |

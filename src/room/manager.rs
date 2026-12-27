@@ -236,10 +236,6 @@ impl RoomManager {
             .len()
     }
 
-    pub fn by_room_id(&self, id: RoomId) -> Option<RoomHandle> {
-        self.registry.lock().ok()?.rooms.get(&id).cloned()
-    }
-
     pub fn by_match_id(&self, match_id: &str) -> Option<RoomHandle> {
         let registry = self.registry.lock().ok()?;
         registry.rooms.get(registry.matches.get(match_id)?).cloned()
@@ -256,13 +252,5 @@ impl RoomManager {
             .and_then(|id| registry.rooms.get(id))
             .cloned()
             .ok_or(RoomError::NotFound)
-    }
-
-    pub fn by_invite_code(&self, invite_code: &str) -> Option<RoomHandle> {
-        let registry = self.registry.lock().ok()?;
-        registry
-            .rooms
-            .get(registry.invites.get(invite_code)?)
-            .cloned()
     }
 }

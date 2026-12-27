@@ -751,25 +751,6 @@ fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
              );",
         )
         .map_err(|_| StoreError::WriteFailed)?;
-    if connection
-        .prepare("SELECT servers_match_end_url FROM matchmaking_settings")
-        .is_err()
-    {
-        connection
-            .execute(
-                "ALTER TABLE matchmaking_settings ADD COLUMN servers_match_end_url TEXT",
-                [],
-            )
-            .map_err(|_| StoreError::WriteFailed)?;
-    }
-    if connection
-        .prepare("SELECT user_data FROM match_reports")
-        .is_err()
-    {
-        connection
-            .execute("ALTER TABLE match_reports ADD COLUMN user_data TEXT", [])
-            .map_err(|_| StoreError::WriteFailed)?;
-    }
     let version: Option<i64> = connection
         .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -897,15 +878,6 @@ fn persist_matchmaking_seed_or_backfill(
         .map_err(|_| StoreError::ReadFailed)?;
     if existing.is_none() {
         persist_matchmaking_settings(connection, seed)?;
-    } else if let Some(url) = &seed.servers_match_end_url {
-        // Databases written before this URL existed take it from the environment.
-        connection
-            .execute(
-                "UPDATE matchmaking_settings SET servers_match_end_url = ?1
-                 WHERE id = 1 AND COALESCE(servers_match_end_url, '') = ''",
-                params![url],
-            )
-            .map_err(|_| StoreError::WriteFailed)?;
     }
     Ok(())
 }
