@@ -28,14 +28,42 @@ impl PublicState {
                     () = sleep(IDLE) => {}
                 }
             } else {
-                sleep(retry).await;
+                let wait = sleep(retry);
+                tokio::pin!(wait);
+                // Changes of rooms that close meanwhile still go to disk.
+                loop {
+                    tokio::select! {
+                        () = &mut wait => break,
+                        () = hub.ended.notified() => {
+                            self.save_match_data().await;
+                        }
+                    }
+                }
                 retry = (retry * 2).min(LAST_RETRY);
             }
         }
     }
 
+    /// Moves the changes of closed rooms to disk. `false` asks for a later retry.
+    async fn save_match_data(&self) -> bool {
+        let hub = self.rooms.user_data();
+        while let Some((match_id, fields)) = hub.next() {
+            let saved = self.store.save_match_data(match_id.clone(), fields).await;
+            if saved.is_err() {
+                Logger::new(self.startup.log_level)
+                    .log(Level::Error, "Could not save the user_data of a match.");
+                return false;
+            }
+            hub.remove(&match_id);
+        }
+        true
+    }
+
     /// One pass over the saved matches. `false` asks for a later retry.
     pub(super) async fn send_match_reports(&self) -> bool {
+        if !self.save_match_data().await {
+            return false;
+        }
         if self.store.matchmaking_status() != MatchmakingStatus::Verified {
             return true;
         }
@@ -51,13 +79,28 @@ impl PublicState {
             return false;
         };
         for match_id in matches {
-            // Room first: it queues its writes before it leaves the registry.
-            if self.rooms.by_match_id(&match_id).is_some()
-                || self.rooms.user_data().is_writing(&match_id)
-            {
+            // Room first: it queues its changes before it leaves the registry.
+            if self.rooms.by_match_id(&match_id).is_some() {
                 continue;
             }
-            match matchmaking::match_end(&self.admin_client, &config, &secret, &match_id).await {
+            // Only the first report of a match may carry data, so it must be
+            // on disk before anything is sent.
+            if !self.save_match_data().await {
+                return false;
+            }
+            let Ok(user_data) = self.store.match_data(match_id.clone()).await else {
+                logger.log(Level::Error, "Could not read pending match reports.");
+                return false;
+            };
+            match matchmaking::match_end(
+                &self.admin_client,
+                &config,
+                &secret,
+                &match_id,
+                user_data.as_deref(),
+            )
+            .await
+            {
                 Ok(()) => {}
                 Err(RegisterError::Rejected) => {
                     logger.log(Level::Warn, "Matchmaking refused a match end report.");

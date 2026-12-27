@@ -20,8 +20,8 @@ use tokio::{
 
 use crate::{
     config::AdminConfig,
-    protocol::{CloseReason, ErrorCode, Event, LeaveReason, encode_event},
-    user_data::{Loaded, UserDataHub},
+    protocol::{CloseReason, Event, LeaveReason, encode_event},
+    user_data::UserDataHub,
 };
 
 pub(in crate::room) use user_data::RoomUserData;
@@ -256,10 +256,6 @@ impl Actor {
                     self.flush_master(now);
                     continue;
                 }
-                Some((player, result)) = next_load(&mut self.user_data) => {
-                    self.user_data_loaded(player, result, Instant::now());
-                    continue;
-                }
                 command = inbox.recv() => command,
             };
             let now = Instant::now();
@@ -409,8 +405,8 @@ impl Actor {
             user_data,
             ..
         } = self;
-        // Queued before the room leaves the registry, so the match is not
-        // reported as ended while its data is still being written.
+        // Queued before the room leaves the registry, so the report of the
+        // match end cannot leave without its data.
         let match_id = match &registration.key {
             super::Key::Match(id) => Some(id.clone()),
             super::Key::Invite(_) => None,
@@ -434,15 +430,6 @@ impl Actor {
         if let Some(reply) = close_reply {
             let _ = reply.send(());
         }
-    }
-}
-
-async fn next_load(
-    user_data: &mut Option<RoomUserData>,
-) -> Option<(String, Result<Loaded, ErrorCode>)> {
-    match user_data {
-        Some(room) if !room.loads.is_empty() => room.loads.join_next().await?.ok(),
-        _ => pending().await,
     }
 }
 

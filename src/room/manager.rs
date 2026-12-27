@@ -88,10 +88,7 @@ impl RoomManager {
             reconnect_grace: config.reconnect_grace,
             max_packet_size: config.max_packet_size_bytes,
             pre_master_capacity: config.pre_master_queue_size,
-            hub: Arc::new(
-                UserDataHub::new(config.matchmaking_ca_cert.as_deref(), config.log_level)
-                    .map_err(|_| RoomError::Unavailable)?,
-            ),
+            hub: Arc::new(UserDataHub::new(config.log_level)),
         })
     }
 

@@ -1,81 +1,54 @@
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
 use serde_json::Value;
-use tokio::{task::JoinSet, time::Instant};
+use tokio::time::Instant;
 
 use crate::{
     protocol::{ErrorCode, Event, encode_event},
-    user_data::{Loaded, UserDataHub, Write},
+    user_data::UserDataHub,
 };
 
 use super::{Actor, Mode, PeerId, RoomError};
 
 enum State {
-    /// Has not joined: nothing is read or written.
-    Absent,
-    /// Joined without a data token.
+    /// Has not joined: nothing is shared or written back.
+    Absent(Option<Value>),
+    /// Joined, and Matchmaking sent no data for them.
     NoData,
-    Loading,
     Loaded {
         original: Value,
         current: Value,
-        version: u64,
     },
-    Failed(ErrorCode),
+    /// Their data does not fit in one frame.
+    TooLarge,
 }
 
-struct Player {
-    token: Option<String>,
-    state: State,
-}
-
-/// Data of the human members of a match that came with a `user_data_url`.
+/// Data of the human members of a match, as Matchmaking sent it in Accept.
 pub(in crate::room) struct RoomUserData {
-    url: String,
-    players: HashMap<String, Player>,
-    pub(super) loads: JoinSet<(String, Result<Loaded, ErrorCode>)>,
+    players: HashMap<String, State>,
 }
 
 impl RoomUserData {
-    pub(in crate::room) fn new(
-        url: String,
-        players: impl IntoIterator<Item = (String, Option<String>)>,
-    ) -> Self {
+    pub(in crate::room) fn new(players: impl IntoIterator<Item = (String, Option<Value>)>) -> Self {
         Self {
-            url,
             players: players
                 .into_iter()
-                .map(|(id, token)| {
-                    let state = State::Absent;
-                    (id, Player { token, state })
-                })
+                .map(|(id, data)| (id, State::Absent(data)))
                 .collect(),
-            loads: JoinSet::new(),
         }
     }
 
-    /// What has to be written back once the room is gone.
-    pub(super) fn close(self, match_id: &str, hub: &Arc<UserDataHub>) {
-        let writes = self
+    /// Hands over what the Master changed once the room is gone.
+    pub(super) fn close(self, match_id: &str, hub: &UserDataHub) {
+        let changes = self
             .players
-            .into_values()
-            .filter_map(|player| match (player.token, player.state) {
-                (
-                    Some(token),
-                    State::Loaded {
-                        original,
-                        current,
-                        version,
-                    },
-                ) if original != current => Some(Write {
-                    token,
-                    user_data: current,
-                    version,
-                }),
+            .into_iter()
+            .filter_map(|(id, state)| match state {
+                State::Loaded { original, current } if original != current => Some((id, current)),
                 _ => None,
             })
             .collect();
-        hub.write(match_id.to_owned(), self.url, writes);
+        hub.queue(match_id, changes);
     }
 }
 
@@ -88,29 +61,41 @@ fn event(player_id: &str, user_data: Option<Value>, error_code: Option<ErrorCode
 }
 
 impl Actor {
-    /// Called once per member, when they first join: sends the newcomer what the
-    /// room already has, then starts reading their own data.
+    /// Called when a member first joins: sends the newcomer what the room
+    /// already has, then shares their own data.
     pub(super) fn join_user_data(&mut self, peer: PeerId, player_id: &str, now: Instant) {
         self.replay_user_data(peer, now);
-        let hub = Arc::clone(&self.hub);
-        let Some(room) = &mut self.user_data else {
+        let max = self.max_packet_size;
+        let Some(state) = self
+            .user_data
+            .as_mut()
+            .and_then(|room| room.players.get_mut(player_id))
+        else {
             return;
         };
-        let url = room.url.clone();
-        let Some(player) = room.players.get_mut(player_id) else {
+        let State::Absent(data) = state else {
             return;
         };
-        let Some(token) = player.token.clone() else {
-            player.state = State::NoData;
-            self.broadcast(event(player_id, None, None), None, now);
-            return;
+        let announce = match data.take() {
+            None => {
+                *state = State::NoData;
+                event(player_id, None, None)
+            }
+            Some(data) => {
+                let announce = event(player_id, Some(data.clone()), None);
+                if encode_event(&announce, max).is_ok() {
+                    *state = State::Loaded {
+                        original: data.clone(),
+                        current: data,
+                    };
+                    announce
+                } else {
+                    *state = State::TooLarge;
+                    event(player_id, None, Some(ErrorCode::PacketTooLarge))
+                }
+            }
         };
-        player.state = State::Loading;
-        let id = player_id.to_owned();
-        room.loads.spawn(async move {
-            let result = hub.read(&url, &token).await;
-            (id, result)
-        });
+        self.broadcast(announce, None, now);
     }
 
     pub(super) fn replay_user_data(&mut self, peer: PeerId, now: Instant) {
@@ -120,55 +105,17 @@ impl Actor {
         let packets: Vec<_> = room
             .players
             .iter()
-            .filter_map(|(id, player)| match &player.state {
-                State::Absent | State::Loading => None,
+            .filter_map(|(id, state)| match state {
+                State::Absent(_) => None,
                 State::NoData => Some(event(id, None, None)),
                 State::Loaded { current, .. } => Some(event(id, Some(current.clone()), None)),
-                State::Failed(code) => Some(event(id, None, Some(*code))),
+                State::TooLarge => Some(event(id, None, Some(ErrorCode::PacketTooLarge))),
             })
             .filter_map(|event| encode_event(&event, self.max_packet_size).ok())
             .collect();
         for packet in packets {
             self.deliver(packet, [peer], now);
         }
-    }
-
-    pub(super) fn user_data_loaded(
-        &mut self,
-        player_id: String,
-        result: Result<Loaded, ErrorCode>,
-        now: Instant,
-    ) {
-        let max = self.max_packet_size;
-        let Some(player) = self
-            .user_data
-            .as_mut()
-            .and_then(|room| room.players.get_mut(&player_id))
-        else {
-            return;
-        };
-        let result = result.and_then(|loaded| {
-            let announce = event(&player_id, Some(loaded.user_data.clone()), None);
-            match encode_event(&announce, max) {
-                Ok(_) => Ok((loaded, announce)),
-                Err(_) => Err(ErrorCode::PacketTooLarge),
-            }
-        });
-        let announce = match result {
-            Ok((loaded, announce)) => {
-                player.state = State::Loaded {
-                    original: loaded.user_data.clone(),
-                    current: loaded.user_data,
-                    version: loaded.version,
-                };
-                announce
-            }
-            Err(code) => {
-                player.state = State::Failed(code);
-                event(&player_id, None, Some(code))
-            }
-        };
-        self.broadcast(announce, None, now);
     }
 
     pub(super) fn update_user_data(
@@ -188,13 +135,13 @@ impl Actor {
         if master != Some(peer) {
             return Err(RoomError::NotMaster);
         }
-        let player = room
+        let state = room
             .players
             .get_mut(player_id)
             .ok_or(RoomError::TargetNotFound)?;
-        match &mut player.state {
-            State::Absent | State::NoData => Err(RoomError::TargetNotFound),
-            State::Loading | State::Failed(_) => Err(RoomError::RoomNotReady),
+        match state {
+            State::Absent(_) | State::NoData => Err(RoomError::TargetNotFound),
+            State::TooLarge => Err(RoomError::RoomNotReady),
             State::Loaded { current, .. } => {
                 let announce = event(player_id, Some(user_data.clone()), None);
                 encode_event(&announce, max).map_err(|_| RoomError::PacketTooLarge)?;

@@ -110,14 +110,20 @@ pub(crate) async fn deregister(
     .await
 }
 
+/// `user_data` is the saved JSON object with `user_ids` and `user_data`.
 /// `Rejected` is final: Matchmaking will never take this report.
 pub(crate) async fn match_end(
     client: &Client,
     config: &MatchmakingConfig,
     secret: &str,
     match_id: &str,
+    user_data: Option<&str>,
 ) -> Result<(), RegisterError> {
-    let body = json!({ "match_id": match_id });
+    let mut body = user_data
+        .and_then(|fields| serde_json::from_str::<Value>(fields).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    body["match_id"] = json!(match_id);
     let url = &config.servers_match_end_url;
     match send_post(client, url, secret, Some(body)).await? {
         StatusCode::NO_CONTENT => Ok(()),

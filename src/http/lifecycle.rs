@@ -71,9 +71,8 @@ impl Relay {
                     let _ = slots.acquire_many(count).await;
                 }
             }
-            // Data first, then the end of the match. What does not fit in the
-            // grace period is reported on the next boot.
-            state.rooms.user_data().flushed().await;
+            // What does not fit in the grace period is reported on the next
+            // boot.
             if let Some(reporter) = reporter {
                 reporter.abort();
             }

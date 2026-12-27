@@ -171,7 +171,13 @@ The URLs are the `MM_SERVERS_*_URL` values. Requests time out after 5 seconds an
 
 `region` is omitted when unset.
 
-match-end sends `{ "match_id": "match-42" }`. The Relay saves the ID before it answers Accept and keeps sending it until Matchmaking answers `204`, also after a restart, waiting 2 to 60 seconds between failures. `400` and `403` are final and drop the report. Changed `user_data` is written first. Saved IDs older than 30 days, or beyond 10,000, are dropped.
+match-end sends `{ "match_id": "match-42" }`. If the Master changed any [`user_data`](#player-user_data) it also sends `user_ids` and `user_data`, paired by position:
+
+```json
+{ "match_id": "match-42", "user_ids": ["p1"], "user_data": [{ "mmr": 1510 }] }
+```
+
+The Relay saves the ID before it answers Accept, saves changed data next to it when the room closes, and keeps sending both until Matchmaking answers `204`, also after a restart, waiting 2 to 60 seconds between failures. `400` and `403` are final and drop the report. Saved reports older than 30 days, or beyond 10,000, are dropped.
 
 Register and online are retried up to `REGISTER_RETRY_MAX` times, 2 seconds apart, on network errors, `429` and `5xx`. A `401` to `online` makes the Relay drop the secret and register again with the same `verification_code`. A `409` to register needs operator action.
 
@@ -200,10 +206,9 @@ Register and online are retried up to `REGISTER_RETRY_MAX` times, 2 seconds apar
 {
   "match_id": "match-42",
   "mode": "duel",
-  "user_data_url": "https://users.example/api/v1/data",
   "players": [
     { "player_id": "p1", "team": 1, "is_bot": false, "is_room_master": true,  "join_token": "<token>",
-      "data_token": "<data token>", "data_token_expires_at": "2026-01-01T00:00:00Z" },
+      "user_data": { "mmr": 1500 } },
     { "player_id": "p2", "team": 2, "is_bot": false, "is_room_master": false, "join_token": "<token>" },
     { "bot_id": "bot-1", "team": 2, "is_bot": true,  "is_room_master": false, "join_token": "<token>" }
   ]
@@ -216,13 +221,14 @@ Rules:
 - A human has `player_id` and no `bot_id`. A bot has `bot_id`, no `player_id`, and cannot be Master.
 - At least 1 human, with unique IDs and at most one Master. More than `ROOM_MAX_PLAYERS` humans is `409` `SERVER_FULL`.
 - `join_token`: non-blank, at most 1024 bytes, unique on this Relay. Matchmaking generates it and hands it to the game client.
-- `user_data_url`, `data_token` and `data_token_expires_at` are optional. The URL is `http` or `https` without credentials, at most 2048 bytes. A token is at most 1024 printable ASCII bytes.
+- `user_data` is an optional object with a human's data. It is ignored for a bot.
+- The body is at most 40 MiB.
 
 ### Player user_data
 
-With a `user_data_url`, the Relay `GET`s it with `Authorization: Bearer <data_token>` when that player first joins, and shares the result with the room ([`USER_DATA`](../client/protocol.md#user-data)). A member who never joins is never read or written. When the room closes, the Relay `PUT`s `{ "user_data", "version" }` for each player whose data the Master changed. On `409` it writes once more with the current `version`, so the Master's copy wins. Network errors, `429` and `5xx` are retried 5 times; `400`, `401` and `403` are not.
+The data arrives in Accept; the Relay never calls the account system. If any human has `user_data`, the room shares it: each player's data is sent to the room when they first join ([`USER_DATA`](../client/protocol.md#user-data)). When the room closes, the data the Master changed goes to Matchmaking in [match-end](#calls-from-the-relay), and Matchmaking writes it to the account system.
 
-Tokens and data are held in memory only, so a crash loses the changes of running matches. A token must outlive the matchmaking wait and the match, so set Matchmaking's `USER_SERVICE_DATA_TOKEN_TTL_SEC` accordingly. `MM_CA_CERT_PATH` also applies to these requests.
+Matchmaking takes data only from the first match-end of a match, and `204` does not promise it was written: it drops data that was changed elsewhere during the match. Data of running matches is held in memory, so a crash loses their changes. `user_data` is never logged.
 
 Success:
 

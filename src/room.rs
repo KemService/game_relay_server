@@ -95,7 +95,7 @@ pub(crate) struct MatchMember {
     pub team: i64,
     pub preferred: bool,
     pub token: String,
-    pub data_token: Option<String>,
+    pub user_data: Option<serde_json::Value>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

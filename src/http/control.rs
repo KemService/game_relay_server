@@ -10,8 +10,8 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use serde::{Deserialize, Serialize, de::IgnoredAny};
-use serde_json::value::RawValue;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, value::RawValue};
 use subtle::ConstantTimeEq;
 use tokio::time::timeout;
 
@@ -26,6 +26,10 @@ use super::{
     listeners::ApplyError,
     reply::{envelope_failures, error, ok},
 };
+
+/// Accept carries every player's `user_data`; Matchmaking takes the same
+/// amount back in `match-end`.
+const MAX_ACCEPT_BODY: usize = 40 * 1024 * 1024;
 
 pub(super) fn router(state: Arc<PublicState>) -> Router {
     Router::new()
@@ -42,7 +46,7 @@ pub(super) fn router(state: Arc<PublicState>) -> Router {
         .route(
             "/internal/rooms/accept",
             post(accept)
-                .layer(DefaultBodyLimit::max(1024 * 1024))
+                .layer(DefaultBodyLimit::max(MAX_ACCEPT_BODY))
                 .route_layer(middleware::from_fn_with_state(
                     Arc::clone(&state),
                     authorize_matchmaking,
@@ -63,7 +67,6 @@ struct AcceptRequest {
     match_id: String,
     mode: String,
     players: Vec<Box<RawValue>>,
-    user_data_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -75,9 +78,7 @@ struct AcceptPlayer {
     is_bot: bool,
     is_room_master: bool,
     join_token: String,
-    data_token: Option<String>,
-    #[serde(rename = "data_token_expires_at")]
-    _data_token_expires_at: Option<IgnoredAny>,
+    user_data: Option<Map<String, Value>>,
 }
 
 async fn accept(State(state): State<Arc<PublicState>>, request: Request) -> Response {
@@ -109,7 +110,7 @@ async fn accept(State(state): State<Arc<PublicState>>, request: Request) -> Resp
     let Ok(body) = serde_json::from_str::<AcceptRequest>(body.get()) else {
         return invalid();
     };
-    let Some((match_id, members, user_data_url)) = validate(body) else {
+    let Some((match_id, members)) = validate(body) else {
         return invalid();
     };
     let admin = state.admin();
@@ -122,10 +123,9 @@ async fn accept(State(state): State<Arc<PublicState>>, request: Request) -> Resp
     if state.paused() {
         return error(StatusCode::CONFLICT, "DRAINING", "Server is draining");
     }
-    let accepted =
-        state
-            .rooms
-            .accept_match(admin, match_id.clone(), members, user_data_url, response);
+    let accepted = state
+        .rooms
+        .accept_match(admin, match_id.clone(), members, response);
     match accepted {
         // Saved before answering, so the end of the match is reported even
         // after a restart.
@@ -455,14 +455,7 @@ async fn lifecycle(
     }
 }
 
-fn validate(request: AcceptRequest) -> Option<(String, Vec<MatchMember>, Option<String>)> {
-    if request
-        .user_data_url
-        .as_deref()
-        .is_some_and(|url| !user_data_url(url))
-    {
-        return None;
-    }
+fn validate(request: AcceptRequest) -> Option<(String, Vec<MatchMember>)> {
     if !identifier(&request.match_id) || !identifier(&request.mode) || request.players.is_empty() {
         return None;
     }
@@ -485,29 +478,15 @@ fn validate(request: AcceptRequest) -> Option<(String, Vec<MatchMember>, Option<
             }
             _ => return None,
         }
-        if player.data_token.as_ref().is_some_and(|token| {
-            token.is_empty() || token.len() > 1024 || !token.bytes().all(|b| b.is_ascii_graphic())
-        }) {
-            return None;
-        }
         members.push(MatchMember {
             player_id: player.player_id,
             team: player.team,
             preferred: player.is_room_master,
             token: player.join_token,
-            data_token: player.data_token,
+            user_data: player.user_data.map(Value::Object),
         });
     }
-    Some((request.match_id, members, request.user_data_url))
-}
-
-fn user_data_url(value: &str) -> bool {
-    value.len() <= 2048
-        && url::Url::parse(value).is_ok_and(|url| {
-            matches!(url.scheme(), "http" | "https")
-                && url.username().is_empty()
-                && url.password().is_none()
-        })
+    Some((request.match_id, members))
 }
 
 fn identifier(value: &str) -> bool {

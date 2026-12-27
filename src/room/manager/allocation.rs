@@ -217,7 +217,6 @@ impl RoomManager {
         admin: AdminConfig,
         match_id: String,
         members: Vec<MatchMember>,
-        user_data_url: Option<String>,
         response: AcceptedMatch,
     ) -> Result<AcceptedMatch, RoomError> {
         let mut registry = self.registry.lock().map_err(|_| RoomError::Unavailable)?;
@@ -245,10 +244,10 @@ impl RoomManager {
         let mut match_tokens = HashMap::new();
         let mut preferred = None;
         let mut bots = 0;
-        let mut data_tokens = Vec::new();
+        let mut user_data = Vec::new();
         for member in members {
             if let Some(id) = &member.player_id {
-                data_tokens.push((id.clone(), member.data_token));
+                user_data.push((id.clone(), member.user_data));
                 if remaining.insert(id.clone(), member.team).is_some()
                     || (member.preferred && preferred.replace(id.clone()).is_some())
                 {
@@ -293,7 +292,10 @@ impl RoomManager {
                 master_token: None,
                 match_tokens,
                 bots,
-                user_data: user_data_url.map(|url| RoomUserData::new(url, data_tokens)),
+                user_data: user_data
+                    .iter()
+                    .any(|(_, data)| data.is_some())
+                    .then(|| RoomUserData::new(user_data)),
             },
         )?;
         registry.accepted.insert(

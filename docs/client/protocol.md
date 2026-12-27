@@ -294,21 +294,21 @@ A dropped Master keeps the role during the reconnect grace period. When the Mast
 
 ## User data
 
-Only in Matchmaking rooms whose match came with a user data API. Everyone in the room sees everyone's `user_data`.
+Only in Matchmaking rooms whose match came with user data. Everyone in the room sees everyone's `user_data`.
 
-- `USER_DATA` is sent to the whole room when a player's data has been read after their first join, and again whenever the Master replaces it.
+- `USER_DATA` is sent to the whole room with a player's data when they first join, and again whenever the Master replaces it.
 - A player who joins later, or reconnects, gets one event per player already known, after the snapshot.
 - A player who has not joined has no event: treat their `user_data` as `null`. `user_data: null` with `error_code: null` means the player has no data.
-- `user_data: null` with an `error_code` means it could not be read: `INVALID_TOKEN`, `SERVICE_UNAVAILABLE`, or `PACKET_TOO_LARGE` when it does not fit in one frame. Such data cannot be changed.
+- `user_data: null` with `error_code: "PACKET_TOO_LARGE"` means the data does not fit in one frame. Such data cannot be changed.
 
-The current Master replaces a player's whole object with `UPDATE_USER_DATA`. Changes are saved when the room closes.
+The current Master replaces a player's whole object with `UPDATE_USER_DATA`. Changes are sent to Matchmaking when the room closes; it drops them if the data was changed elsewhere during the match.
 
 | `error_code` | Meaning |
 | --- | --- |
 | `NOT_MASTER` | Only the Master may change data |
 | `MODE_NOT_ALLOWED` | This room has no user data |
 | `TARGET_NOT_FOUND` | Unknown player, never joined, or has no data |
-| `ROOM_NOT_READY` | Their data is still loading or could not be read |
+| `ROOM_NOT_READY` | Their data does not fit in one frame |
 | `PACKET_TOO_LARGE` | The new object does not fit in one frame |
 
 ## HTTP JSON envelope

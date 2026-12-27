@@ -219,6 +219,41 @@ impl ConfigStore {
         .await
     }
 
+    /// Keeps the changed `user_data` with the report that will carry it.
+    pub async fn save_match_data(
+        &self,
+        match_id: String,
+        user_data: String,
+    ) -> Result<(), StoreError> {
+        self.write(move |connection| {
+            connection
+                .execute(
+                    "INSERT INTO match_reports (match_id, created_at, user_data)
+                     VALUES (?1, CAST(strftime('%s', 'now') AS INTEGER), ?2)
+                     ON CONFLICT(match_id) DO UPDATE SET user_data = excluded.user_data",
+                    params![match_id, user_data],
+                )
+                .map_err(|_| StoreError::WriteFailed)?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn match_data(&self, match_id: String) -> Result<Option<String>, StoreError> {
+        self.read(move |connection| {
+            connection
+                .query_row(
+                    "SELECT user_data FROM match_reports WHERE match_id = ?1",
+                    params![match_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map(Option::flatten)
+                .map_err(|_| StoreError::ReadFailed)
+        })
+        .await
+    }
+
     pub async fn remove_match_report(&self, match_id: String) -> Result<(), StoreError> {
         self.write(move |connection| {
             connection
@@ -707,7 +742,8 @@ fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
              );
              CREATE TABLE IF NOT EXISTS match_reports (
                 match_id TEXT PRIMARY KEY,
-                created_at INTEGER NOT NULL
+                created_at INTEGER NOT NULL,
+                user_data TEXT
              );
              CREATE TABLE IF NOT EXISTS transport_settings (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -724,6 +760,14 @@ fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
                 "ALTER TABLE matchmaking_settings ADD COLUMN servers_match_end_url TEXT",
                 [],
             )
+            .map_err(|_| StoreError::WriteFailed)?;
+    }
+    if connection
+        .prepare("SELECT user_data FROM match_reports")
+        .is_err()
+    {
+        connection
+            .execute("ALTER TABLE match_reports ADD COLUMN user_data TEXT", [])
             .map_err(|_| StoreError::WriteFailed)?;
     }
     let version: Option<i64> = connection

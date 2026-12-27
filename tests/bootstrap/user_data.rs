@@ -30,7 +30,7 @@ struct Seen {
     body: String,
 }
 
-/// Plays both Matchmaking and the user data API behind one TLS listener.
+/// Plays Matchmaking behind a TLS listener.
 fn mock(certificate: Vec<u8>, key: Vec<u8>, seen: Arc<Mutex<Vec<Seen>>>) -> SocketAddr {
     let config = Arc::new(
         ServerConfig::builder_with_provider(
@@ -88,35 +88,13 @@ fn serve(mut tls: impl Read + Write, seen: &Mutex<Vec<Seen>>) {
         seen.push(entry.clone());
         earlier
     };
-    let (status, reply) = if line.starts_with("GET /api/v1/data ") {
-        let mmr = if entry.token == "data-a" { 1 } else { 2 };
-        (
-            "200 OK",
-            json!({"data":{"user_data":{"mmr":mmr},"version":1}}),
-        )
-    } else if line.starts_with("PUT /api/v1/data ") && earlier == 0 {
-        (
-            "409 Conflict",
-            json!({"data":{"user_data":{"mmr":7},"version":5}}),
-        )
-    } else if line.starts_with("PUT /api/v1/data ") {
-        ("200 OK", json!({"data":null}))
-    } else if line.starts_with("POST /api/internal/servers/match-end ") && earlier == 0 {
-        ("500 Internal Server Error", json!({}))
+    let status = if line.starts_with("POST /api/internal/servers/match-end ") && earlier == 0 {
+        "500 Internal Server Error"
     } else {
-        ("204 No Content", Value::Null)
-    };
-    let reply = if reply.is_null() {
-        String::new()
-    } else {
-        reply.to_string()
+        "204 No Content"
     };
     let _ = tls.write_all(
-        format!(
-            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-            reply.len()
-        )
-        .as_bytes(),
+        format!("HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes(),
     );
     let _ = tls.flush();
 }
@@ -134,7 +112,7 @@ async fn send(socket: &mut ClientSocket, opcode: u8, data: Value) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn shares_user_data_and_writes_changes_before_reporting_the_match_end() {
+async fn shares_user_data_and_reports_changes_with_the_match_end() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let tls = tempdir().expect("TLS directory");
     let certificate =
@@ -165,14 +143,15 @@ async fn shares_user_data_and_writes_changes_before_reporting_the_match_end() {
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
     );
 
-    let player = |id: &str, master: bool| {
+    let player = |id: &str, master: bool, mmr: u32| {
         json!({"player_id":id,"team":1,"is_bot":false,"is_room_master":master,
-            "join_token":format!("join-{id}"),"data_token":format!("data-{id}"),
-            "data_token_expires_at":"2030-01-01T00:00:00Z"})
+            "join_token":format!("join-{id}"),"user_data":{"mmr":mmr}})
     };
+    // Larger than the 1 MiB the other control routes take.
+    let mut unused = player("absent", false, 3);
+    unused["user_data"]["blob"] = json!("x".repeat(2 * 1024 * 1024));
     let accept = json!({"match_id":"match-1","mode":"duel",
-        "user_data_url":format!("{base}/api/v1/data"),
-        "players":[player("a", true), player("b", false), player("absent", false)]});
+        "players":[player("a", true, 1), player("b", false, 2), unused]});
     let (headers, _) = post_json(
         server.control,
         "/internal/rooms/accept",
@@ -202,7 +181,7 @@ async fn shares_user_data_and_writes_changes_before_reporting_the_match_end() {
     room_event(&mut master, 0x10).await;
     assert_eq!(room_event(&mut master, 0x28).await["player_id"], "b");
 
-    // A reconnect replays what the room has without reading again.
+    // A reconnect replays what the room has.
     drop(guest);
     room_event(&mut master, 0x11).await;
     let mut guest = connect().await;
@@ -242,21 +221,13 @@ async fn shares_user_data_and_writes_changes_before_reporting_the_match_end() {
     let of = |prefix: &str| -> Vec<&Seen> {
         seen.iter().filter(|s| s.line.starts_with(prefix)).collect()
     };
-    let reads: Vec<_> = of("GET ").iter().map(|s| s.token.as_str()).collect();
-    assert_eq!(reads, ["data-a", "data-b"]);
-    let writes = of("PUT ");
-    assert_eq!(writes.len(), 2);
-    for (write, version) in writes.iter().zip([1, 5]) {
-        assert_eq!(write.token, "data-a");
-        assert_eq!(
-            serde_json::from_str::<Value>(&write.body).expect("PUT body"),
-            json!({"user_data":{"mmr":10},"version":version})
-        );
-    }
     let ends = of("POST /api/internal/servers/match-end ");
     assert_eq!(ends.len(), 2);
-    assert_eq!(ends[1].token, SECRET);
-    assert_eq!(ends[1].body, r#"{"match_id":"match-1"}"#);
-    let position = |prefix: &str| seen.iter().position(|s| s.line.starts_with(prefix));
-    assert!(position("PUT ") < position("POST /api/internal/servers/match-end "));
+    for end in ends {
+        assert_eq!(end.token, SECRET);
+        assert_eq!(
+            serde_json::from_str::<Value>(&end.body).expect("match-end body"),
+            json!({"match_id":"match-1","user_ids":["a"],"user_data":[{"mmr":10}]})
+        );
+    }
 }
