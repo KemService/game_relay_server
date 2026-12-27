@@ -110,7 +110,7 @@ pub(crate) async fn deregister(
     .await
 }
 
-/// `user_data` is the saved JSON object with `user_ids` and `user_data`.
+/// `user_data` is the saved JSON object with `players`.
 /// `Rejected` is final: Matchmaking will never take this report.
 pub(crate) async fn match_end(
     client: &Client,
@@ -119,17 +119,34 @@ pub(crate) async fn match_end(
     match_id: &str,
     user_data: Option<&str>,
 ) -> Result<(), RegisterError> {
-    let mut body = user_data
-        .and_then(|fields| serde_json::from_str::<Value>(fields).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
-    body["match_id"] = json!(match_id);
+    let body = match_end_body(match_id, user_data);
     let url = &config.servers_match_end_url;
     match send_post(client, url, secret, Some(body)).await? {
         StatusCode::NO_CONTENT => Ok(()),
         StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN => Err(RegisterError::Rejected),
         _ => Err(RegisterError::Retry),
     }
+}
+
+fn match_end_body(match_id: &str, saved: Option<&str>) -> Value {
+    let mut body = saved
+        .and_then(|fields| serde_json::from_str::<Value>(fields).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    // Reports saved before `players` hold two arrays paired by position.
+    if let (Some(Value::Array(ids)), Some(Value::Array(data))) = (
+        body.get("user_ids").cloned(),
+        body.get("user_data").cloned(),
+    ) {
+        let players: Vec<_> = ids
+            .into_iter()
+            .zip(data)
+            .map(|(user_id, user_data)| json!({"user_id": user_id, "user_data": user_data}))
+            .collect();
+        body = json!({ "players": players });
+    }
+    body["match_id"] = json!(match_id);
+    body
 }
 
 async fn post_register(
@@ -199,6 +216,16 @@ fn map_server_credential_status(status: StatusCode) -> RegisterError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn match_end_converts_reports_saved_in_the_old_format() {
+        let expected = json!({"match_id":"m","players":[{"user_id":"a","user_data":{"mmr":1}}]});
+        let old = r#"{"user_ids":["a"],"user_data":[{"mmr":1}]}"#;
+        let new = r#"{"players":[{"user_id":"a","user_data":{"mmr":1}}]}"#;
+        assert_eq!(match_end_body("m", Some(old)), expected);
+        assert_eq!(match_end_body("m", Some(new)), expected);
+        assert_eq!(match_end_body("m", None), json!({"match_id":"m"}));
+    }
 
     #[test]
     fn register_rejects_unauthorized_without_stale_credential() {

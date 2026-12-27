@@ -33,8 +33,11 @@ impl UserDataHub {
         if changes.is_empty() {
             return;
         }
-        let (user_ids, user_data): (Vec<_>, Vec<_>) = changes.into_iter().unzip();
-        let fields = json!({"user_ids": user_ids, "user_data": user_data}).to_string();
+        let players: Vec<_> = changes
+            .into_iter()
+            .map(|(user_id, user_data)| json!({"user_id": user_id, "user_data": user_data}))
+            .collect();
+        let fields = json!({ "players": players }).to_string();
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         if queue.len() >= MAX_QUEUED_MATCHES {
             self.logger

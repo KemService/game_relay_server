@@ -227,7 +227,7 @@ async fn shares_user_data_and_reports_changes_with_the_match_end() {
         assert_eq!(end.token, SECRET);
         assert_eq!(
             serde_json::from_str::<Value>(&end.body).expect("match-end body"),
-            json!({"match_id":"match-1","user_ids":["a"],"user_data":[{"mmr":10}]})
+            json!({"match_id":"match-1","players":[{"user_id":"a","user_data":{"mmr":10}}]})
         );
     }
 }

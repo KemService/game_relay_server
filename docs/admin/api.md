@@ -171,10 +171,10 @@ The URLs are the `MM_SERVERS_*_URL` values. Requests time out after 5 seconds an
 
 `region` is omitted when unset.
 
-match-end sends `{ "match_id": "match-42" }`. If the Master changed any [`user_data`](#player-user_data) it also sends `user_ids` and `user_data`, paired by position:
+match-end sends `{ "match_id": "match-42" }`. If the Master changed any [`user_data`](#player-user_data) it also sends `players`, one entry per changed player with `user_id` (the `player_id` from Accept) and the complete new `user_data`:
 
 ```json
-{ "match_id": "match-42", "user_ids": ["p1"], "user_data": [{ "mmr": 1510 }] }
+{ "match_id": "match-42", "players": [{ "user_id": "p1", "user_data": { "mmr": 1510 } }] }
 ```
 
 The Relay saves the ID before it answers Accept, saves changed data next to it when the room closes, and keeps sending both until Matchmaking answers `204`, also after a restart, waiting 2 to 60 seconds between failures. `400` and `403` are final and drop the report. Saved reports older than 30 days, or beyond 10,000, are dropped.
