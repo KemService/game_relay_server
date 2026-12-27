@@ -369,6 +369,9 @@ fn sample_matchmaking() -> MatchmakingSettings {
         servers_deregister_url: Some(
             "https://matchmaking.example/api/internal/servers/deregister".into(),
         ),
+        servers_match_end_url: Some(
+            "https://matchmaking.example/api/internal/servers/match-end".into(),
+        ),
         registration_key: Some(format!("mm_reg_{}", "A".repeat(43))),
     }
 }
@@ -532,4 +535,62 @@ fn transport_settings_name_the_value_that_is_refused() {
     for (settings, name) in cases {
         assert_eq!(validate(settings), Err(name));
     }
+}
+
+#[tokio::test]
+async fn keeps_match_reports_until_removed() {
+    let directory = tempdir().expect("create test state directory");
+    let store = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        sample_matchmaking(),
+    )
+    .await
+    .expect("open empty store");
+    for id in ["first", "second", "first"] {
+        store.add_match_report(id.into()).await.expect("add");
+    }
+    drop(store);
+    let store = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        sample_matchmaking(),
+    )
+    .await
+    .expect("reopen");
+    assert_eq!(
+        store.match_reports().await.expect("list"),
+        ["first", "second"]
+    );
+    store
+        .remove_match_report("first".into())
+        .await
+        .expect("remove");
+    assert_eq!(store.match_reports().await.expect("list"), ["second"]);
+}
+
+#[tokio::test]
+async fn takes_the_match_end_url_from_the_seed_for_an_older_database() {
+    let directory = tempdir().expect("create test state directory");
+    drop(
+        ConfigStore::open(
+            directory.path(),
+            AdminConfig::default(),
+            sample_matchmaking(),
+        )
+        .await
+        .expect("open empty store"),
+    );
+    rusqlite::Connection::open(directory.path().join("relay.sqlite"))
+        .expect("open database")
+        .execute_batch("ALTER TABLE matchmaking_settings DROP COLUMN servers_match_end_url")
+        .expect("drop the new column");
+    let store = ConfigStore::open(
+        directory.path(),
+        AdminConfig::default(),
+        sample_matchmaking(),
+    )
+    .await
+    .expect("upgrade");
+    assert_eq!(store.matchmaking_settings(), sample_matchmaking());
 }

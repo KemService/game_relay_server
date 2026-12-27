@@ -26,6 +26,10 @@ pub enum Command {
         target_peer_id: Option<NonZeroU16>,
         message: String,
     },
+    UpdateUserData {
+        player_id: String,
+        user_data: serde_json::Map<String, serde_json::Value>,
+    },
     Empty,
 }
 
@@ -167,6 +171,16 @@ fn decode_data(action: Action, data: &RawValue) -> Option<Command> {
                 message,
             }
         }
+        Action::UpdateUserData => {
+            let UpdateUserData {
+                player_id: Text(player_id),
+                user_data,
+            } = object(data)?;
+            Command::UpdateUserData {
+                player_id,
+                user_data,
+            }
+        }
         Action::CloseRoom
         | Action::LockRoom
         | Action::UnlockRoom
@@ -267,6 +281,13 @@ struct Chat {
 struct PrivateChat {
     target_peer_id: NonZeroU16,
     message: Text<2048, true>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateUserData {
+    player_id: Text<255, false>,
+    user_data: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Deserialize)]

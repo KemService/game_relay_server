@@ -47,11 +47,12 @@ Booleans are `true` or `false`.
 | `MM_SERVERS_ONLINE_URL` | none | `https://` URL ending in `/api/internal/servers/online` | Seed |
 | `MM_SERVERS_OFFLINE_URL` | none | `https://` URL ending in `/api/internal/servers/offline` | Seed |
 | `MM_SERVERS_DEREGISTER_URL` | none | `https://` URL ending in `/api/internal/servers/deregister` | Seed |
+| `MM_SERVERS_MATCH_END_URL` | none | `https://` URL ending in `/api/internal/servers/match-end` | Seed |
 | `MM_REGISTRATION_KEY` | none | `mm_reg_` followed by 43 URL-safe Base64 characters | Seed |
 | `MM_CA_CERT_PATH` | none | PEM root certificate for a private Matchmaking proxy | Boot |
 | `REGISTER_RETRY_MAX` | `3` | Retries, 2 seconds apart | Boot |
 
-Seeded values are edited on **Admin > Matchmaking**.
+Seeded values are edited on **Admin > Matchmaking**. A database created before `MM_SERVERS_MATCH_END_URL` existed still takes it from the environment on the next start.
 
 ## Room policy
 

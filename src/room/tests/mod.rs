@@ -30,6 +30,9 @@ fn manager() -> RoomManager {
         reconnect_grace: Duration::from_secs(3),
         pre_master_capacity: 128,
         max_packet_size: 4096,
+        hub: Arc::new(
+            crate::user_data::UserDataHub::new(None, crate::logging::Level::Error).unwrap(),
+        ),
     }
 }
 

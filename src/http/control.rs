@@ -10,7 +10,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::value::RawValue;
 use subtle::ConstantTimeEq;
 use tokio::time::timeout;
@@ -63,6 +63,7 @@ struct AcceptRequest {
     match_id: String,
     mode: String,
     players: Vec<Box<RawValue>>,
+    user_data_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +75,9 @@ struct AcceptPlayer {
     is_bot: bool,
     is_room_master: bool,
     join_token: String,
+    data_token: Option<String>,
+    #[serde(rename = "data_token_expires_at")]
+    _data_token_expires_at: Option<IgnoredAny>,
 }
 
 async fn accept(State(state): State<Arc<PublicState>>, request: Request) -> Response {
@@ -105,7 +109,7 @@ async fn accept(State(state): State<Arc<PublicState>>, request: Request) -> Resp
     let Ok(body) = serde_json::from_str::<AcceptRequest>(body.get()) else {
         return invalid();
     };
-    let Some((match_id, members)) = validate(body) else {
+    let Some((match_id, members, user_data_url)) = validate(body) else {
         return invalid();
     };
     let admin = state.admin();
@@ -118,8 +122,21 @@ async fn accept(State(state): State<Arc<PublicState>>, request: Request) -> Resp
     if state.paused() {
         return error(StatusCode::CONFLICT, "DRAINING", "Server is draining");
     }
-    match state.rooms.accept_match(admin, match_id, members, response) {
-        Ok(data) => ok(data),
+    let accepted =
+        state
+            .rooms
+            .accept_match(admin, match_id.clone(), members, user_data_url, response);
+    match accepted {
+        // Saved before answering, so the end of the match is reported even
+        // after a restart.
+        Ok(data) => match state.store.add_match_report(match_id).await {
+            Ok(()) => ok(data),
+            Err(_) => error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "INTERNAL_ERROR",
+                "Internal error",
+            ),
+        },
         Err(RoomError::ServerFull) => error(StatusCode::CONFLICT, "SERVER_FULL", "Server is full"),
         Err(RoomError::Draining) => error(StatusCode::CONFLICT, "DRAINING", "Server is draining"),
         Err(RoomError::InvalidAllocation | RoomError::AlreadyAllocated) => invalid(),
@@ -438,7 +455,14 @@ async fn lifecycle(
     }
 }
 
-fn validate(request: AcceptRequest) -> Option<(String, Vec<MatchMember>)> {
+fn validate(request: AcceptRequest) -> Option<(String, Vec<MatchMember>, Option<String>)> {
+    if request
+        .user_data_url
+        .as_deref()
+        .is_some_and(|url| !user_data_url(url))
+    {
+        return None;
+    }
     if !identifier(&request.match_id) || !identifier(&request.mode) || request.players.is_empty() {
         return None;
     }
@@ -461,14 +485,29 @@ fn validate(request: AcceptRequest) -> Option<(String, Vec<MatchMember>)> {
             }
             _ => return None,
         }
+        if player.data_token.as_ref().is_some_and(|token| {
+            token.is_empty() || token.len() > 1024 || !token.bytes().all(|b| b.is_ascii_graphic())
+        }) {
+            return None;
+        }
         members.push(MatchMember {
             player_id: player.player_id,
             team: player.team,
             preferred: player.is_room_master,
             token: player.join_token,
+            data_token: player.data_token,
         });
     }
-    Some((request.match_id, members))
+    Some((request.match_id, members, request.user_data_url))
+}
+
+fn user_data_url(value: &str) -> bool {
+    value.len() <= 2048
+        && url::Url::parse(value).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
 }
 
 fn identifier(value: &str) -> bool {

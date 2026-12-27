@@ -497,6 +497,8 @@ struct MatchmakingResponse {
     servers_offline_url: Option<String>,
     #[serde(rename = "MM_SERVERS_DEREGISTER_URL")]
     servers_deregister_url: Option<String>,
+    #[serde(rename = "MM_SERVERS_MATCH_END_URL")]
+    servers_match_end_url: Option<String>,
     registration_key_set: bool,
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -518,6 +520,8 @@ struct MatchmakingPatch {
     servers_offline_url: Option<String>,
     #[serde(rename = "MM_SERVERS_DEREGISTER_URL")]
     servers_deregister_url: Option<String>,
+    #[serde(rename = "MM_SERVERS_MATCH_END_URL")]
+    servers_match_end_url: Option<String>,
     #[serde(rename = "MM_REGISTRATION_KEY")]
     registration_key: Option<String>,
 }
@@ -532,6 +536,7 @@ fn matchmaking_response(state: &PublicState, warning: Option<&'static str>) -> M
         servers_online_url: settings.servers_online_url,
         servers_offline_url: settings.servers_offline_url,
         servers_deregister_url: settings.servers_deregister_url,
+        servers_match_end_url: settings.servers_match_end_url,
         registration_key_set,
         status: state.store.matchmaking_status().as_str(),
         warning,
@@ -561,6 +566,7 @@ async fn patch_matchmaking(
         servers_online_url: body.servers_online_url,
         servers_offline_url: body.servers_offline_url,
         servers_deregister_url: body.servers_deregister_url,
+        servers_match_end_url: body.servers_match_end_url,
         registration_key: body.registration_key,
     };
     let next = match validate_matchmaking_patch(&current, update) {

@@ -420,6 +420,10 @@ fn matchmaking_bearer_still_reaches_shared_ops_apis() {
                 "MM_SERVERS_DEREGISTER_URL",
                 "https://matchmaking.example/api/internal/servers/deregister",
             )
+            .env(
+                "MM_SERVERS_MATCH_END_URL",
+                "https://matchmaking.example/api/internal/servers/match-end",
+            )
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
     );
     let secret = "A".repeat(43);
@@ -474,6 +478,10 @@ fn admin_matchmaking_get_hides_secrets_and_view_cannot_patch() {
             .env(
                 "MM_SERVERS_DEREGISTER_URL",
                 "https://matchmaking.example/api/internal/servers/deregister",
+            )
+            .env(
+                "MM_SERVERS_MATCH_END_URL",
+                "https://matchmaking.example/api/internal/servers/match-end",
             )
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
     );
@@ -565,6 +573,10 @@ fn register_without_client_host_is_rejected() {
                 "MM_SERVERS_DEREGISTER_URL",
                 "https://matchmaking.example/api/internal/servers/deregister",
             )
+            .env(
+                "MM_SERVERS_MATCH_END_URL",
+                "https://matchmaking.example/api/internal/servers/match-end",
+            )
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
     );
     let cookie = login_cookie(&server);
@@ -605,6 +617,10 @@ fn pending_verify_allows_verify_and_rejects_accept() {
             .env(
                 "MM_SERVERS_DEREGISTER_URL",
                 "https://matchmaking.example/api/internal/servers/deregister",
+            )
+            .env(
+                "MM_SERVERS_MATCH_END_URL",
+                "https://matchmaking.example/api/internal/servers/match-end",
             )
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
     );
@@ -662,6 +678,10 @@ fn deregister_clears_local_enrollment_when_matchmaking_is_unreachable() {
             .env(
                 "MM_SERVERS_DEREGISTER_URL",
                 "https://127.0.0.1:1/api/internal/servers/deregister",
+            )
+            .env(
+                "MM_SERVERS_MATCH_END_URL",
+                "https://127.0.0.1:1/api/internal/servers/match-end",
             )
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43)))
             .env("REGISTER_RETRY_MAX", "0"),

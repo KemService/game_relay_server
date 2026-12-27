@@ -110,6 +110,22 @@ pub(crate) async fn deregister(
     .await
 }
 
+/// `Rejected` is final: Matchmaking will never take this report.
+pub(crate) async fn match_end(
+    client: &Client,
+    config: &MatchmakingConfig,
+    secret: &str,
+    match_id: &str,
+) -> Result<(), RegisterError> {
+    let body = json!({ "match_id": match_id });
+    let url = &config.servers_match_end_url;
+    match send_post(client, url, secret, Some(body)).await? {
+        StatusCode::NO_CONTENT => Ok(()),
+        StatusCode::BAD_REQUEST | StatusCode::FORBIDDEN => Err(RegisterError::Rejected),
+        _ => Err(RegisterError::Retry),
+    }
+}
+
 async fn post_register(
     client: &Client,
     url: &Url,

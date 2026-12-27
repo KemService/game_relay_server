@@ -133,6 +133,16 @@ pub(super) async fn run_authenticated(
                                 target: target_peer_id,
                                 message,
                             }),
+                            (
+                                _,
+                                Command::UpdateUserData {
+                                    player_id,
+                                    user_data,
+                                },
+                            ) => Some(RoomControl::UpdateUserData {
+                                player_id,
+                                user_data: user_data.into(),
+                            }),
                             _ => None,
                         };
                         let result = match control {
@@ -243,6 +253,7 @@ fn command_error(error: RoomError) -> ErrorCode {
         RoomError::TargetNotFound => ErrorCode::TargetNotFound,
         RoomError::PacketTooLarge => ErrorCode::PacketTooLarge,
         RoomError::MatchAlreadyStarted => ErrorCode::MatchAlreadyStarted,
+        RoomError::RoomNotReady => ErrorCode::RoomNotReady,
         RoomError::InvalidAdmission | RoomError::Closed => ErrorCode::NotAuthenticated,
         _ => ErrorCode::ServiceUnavailable,
     }

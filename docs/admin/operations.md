@@ -58,6 +58,7 @@ The database holds:
 - Matchmaking enrollment (`verification_code`, `server_secret`, status)
 - Drain/admission flag
 - Admin accounts and sessions
+- IDs of accepted matches not yet reported as ended
 
 On the first start, if Admin overrides are empty, the process seeds room policy from the environment. Later starts read that policy from SQLite. Changing a seeded variable in `.env` does **not** override an existing database.
 
@@ -108,8 +109,10 @@ Before Register, set:
 
 - `CLIENT_HOST` (and `CLIENT_PORT` if it differs from `HTTP_PORT`) to the address game clients use
 - `CONTROL_URL` to the origin Matchmaking will call (usually an internal TLS proxy in front of the control listener)
-- The four `MM_SERVERS_*_URL` values, copied in full from Matchmaking Admin
+- The five `MM_SERVERS_*_URL` values, copied in full from Matchmaking Admin
 - `MM_REGISTRATION_KEY` (`mm_reg_` plus 43 characters)
+
+**Upgrading:** all five URLs are required. Without `MM_SERVERS_MATCH_END_URL` a verified Relay does not call `/online`. Set it in `.env` or on Admin, then restart or press Start.
 
 Matchmaking URLs must be HTTPS. If Matchmaking sits behind a private CA, set `MM_CA_CERT_PATH` to that PEM file.
 

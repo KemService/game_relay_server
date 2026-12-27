@@ -183,6 +183,10 @@ async fn reregisters_after_matchmaking_rejects_stored_secret() {
                 "MM_SERVERS_DEREGISTER_URL",
                 format!("{base}/api/internal/servers/deregister"),
             )
+            .env(
+                "MM_SERVERS_MATCH_END_URL",
+                format!("{base}/api/internal/servers/match-end"),
+            )
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43)))
             .env("REGISTER_RETRY_MAX", "0"),
     );

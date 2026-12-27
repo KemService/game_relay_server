@@ -18,5 +18,7 @@ mod support;
 mod tcp;
 #[path = "bootstrap/transports.rs"]
 mod transports;
+#[path = "bootstrap/user_data.rs"]
+mod user_data;
 #[path = "bootstrap/websocket.rs"]
 mod websocket;

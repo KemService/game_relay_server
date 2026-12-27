@@ -36,6 +36,8 @@ flowchart LR
 | `src/protocol/` | Wire format: decoding client frames, encoding server frames |
 | `src/room/` | Room registry and room actors |
 | `src/matchmaking.rs` | Outbound calls to Matchmaking |
+| `src/http/match_reports.rs` | Reporting ended matches until Matchmaking answers |
+| `src/user_data.rs` | Reading and writing player `user_data` with data tokens |
 
 ## Connection and message path
 
@@ -118,11 +120,12 @@ The HTTP contract is in [admin/api.md](admin/api.md#matchmaking-contract).
 | `transport_settings` | Saved transport settings |
 | `matchmaking_settings` | Matchmaking connection settings |
 | `enrollment` | `verification_code`, `server_secret`, submitted flag |
+| `match_reports` | Accepted matches not yet reported as ended |
 | `admission` | Drain flag |
 | `admin_accounts`, `admin_sessions` | Operators, their display name and email, and sessions |
 | `schema_migrations` | Schema version |
 
-Rooms, tokens and accepted match IDs are lost on restart.
+Rooms, tokens and `user_data` are lost on restart. Pending match reports are kept and sent again.
 
 ## Tests
 

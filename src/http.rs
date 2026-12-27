@@ -6,6 +6,7 @@ mod direct;
 mod kcp;
 mod lifecycle;
 mod listeners;
+mod match_reports;
 mod reply;
 mod tcp;
 mod upgrade;

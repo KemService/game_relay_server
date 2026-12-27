@@ -1,3 +1,4 @@
+use crate::room::actor::RoomUserData;
 use std::{
     collections::{HashMap, HashSet},
     num::NonZeroU16,
@@ -21,6 +22,7 @@ struct Reservation {
     master_token: Option<String>,
     match_tokens: HashMap<String, Option<String>>,
     bots: usize,
+    user_data: Option<RoomUserData>,
 }
 
 impl RoomManager {
@@ -96,6 +98,7 @@ impl RoomManager {
                 master_token,
                 match_tokens: HashMap::new(),
                 bots: 0,
+                user_data: None,
             },
         )
     }
@@ -112,6 +115,7 @@ impl RoomManager {
             master_token,
             match_tokens,
             bots,
+            user_data,
         } = reservation;
         if registry.stopped {
             return Err(RoomError::Unavailable);
@@ -200,6 +204,8 @@ impl RoomManager {
                 deadlines,
                 self.max_packet_size,
                 self.pre_master_capacity,
+                Arc::clone(&self.hub),
+                user_data,
             )
             .run(inbox),
         );
@@ -211,6 +217,7 @@ impl RoomManager {
         admin: AdminConfig,
         match_id: String,
         members: Vec<MatchMember>,
+        user_data_url: Option<String>,
         response: AcceptedMatch,
     ) -> Result<AcceptedMatch, RoomError> {
         let mut registry = self.registry.lock().map_err(|_| RoomError::Unavailable)?;
@@ -238,8 +245,10 @@ impl RoomManager {
         let mut match_tokens = HashMap::new();
         let mut preferred = None;
         let mut bots = 0;
+        let mut data_tokens = Vec::new();
         for member in members {
             if let Some(id) = &member.player_id {
+                data_tokens.push((id.clone(), member.data_token));
                 if remaining.insert(id.clone(), member.team).is_some()
                     || (member.preferred && preferred.replace(id.clone()).is_some())
                 {
@@ -279,6 +288,7 @@ impl RoomManager {
                 master_token: None,
                 match_tokens,
                 bots,
+                user_data: user_data_url.map(|url| RoomUserData::new(url, data_tokens)),
             },
         )?;
         registry.accepted.insert(

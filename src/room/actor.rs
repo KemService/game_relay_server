@@ -1,6 +1,7 @@
 mod admission;
 mod lifecycle;
 mod messaging;
+mod user_data;
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -19,8 +20,11 @@ use tokio::{
 
 use crate::{
     config::AdminConfig,
-    protocol::{CloseReason, Event, LeaveReason, encode_event},
+    protocol::{CloseReason, ErrorCode, Event, LeaveReason, encode_event},
+    user_data::{Loaded, UserDataHub},
 };
+
+pub(in crate::room) use user_data::RoomUserData;
 
 use super::{
     Admission, JoinRequest, PeerId, Registration, RoomControl, RoomError, RoomSnapshot, RoomStage,
@@ -191,6 +195,8 @@ pub(super) struct Actor {
     locked: bool,
     pre_master: VecDeque<(PeerId, Bytes)>,
     pre_master_capacity: usize,
+    hub: Arc<UserDataHub>,
+    user_data: Option<RoomUserData>,
 }
 
 impl Actor {
@@ -200,6 +206,8 @@ impl Actor {
         deadlines: Deadlines,
         max_packet_size: usize,
         pre_master_capacity: usize,
+        hub: Arc<UserDataHub>,
+        user_data: Option<RoomUserData>,
     ) -> Self {
         let mut deadlines = deadlines;
         let start_deadline_at = deadlines.wire_start_at.take();
@@ -223,6 +231,8 @@ impl Actor {
             locked: false,
             pre_master: VecDeque::new(),
             pre_master_capacity,
+            hub,
+            user_data,
         }
     }
 
@@ -244,6 +254,10 @@ impl Actor {
                     let now = Instant::now();
                     self.assign_fallback(now);
                     self.flush_master(now);
+                    continue;
+                }
+                Some((player, result)) = next_load(&mut self.user_data) => {
+                    self.user_data_loaded(player, result, Instant::now());
                     continue;
                 }
                 command = inbox.recv() => command,
@@ -391,10 +405,24 @@ impl Actor {
             registration,
             peers,
             max_packet_size,
+            hub,
+            user_data,
             ..
         } = self;
+        // Queued before the room leaves the registry, so the match is not
+        // reported as ended while its data is still being written.
+        let match_id = match &registration.key {
+            super::Key::Match(id) => Some(id.clone()),
+            super::Key::Invite(_) => None,
+        };
+        if let (Some(user_data), Some(match_id)) = (user_data, &match_id) {
+            user_data.close(match_id, &hub);
+        }
         // Remove the room from every index before notifying peers or callers.
         drop(registration);
+        if match_id.is_some() {
+            hub.ended.notify_one();
+        }
         if let Ok(packet) = encode_event(&Event::RoomClosed { reason }, max_packet_size) {
             for outbound in peers.values() {
                 let _ = outbound.try_send(packet.clone());
@@ -406,6 +434,15 @@ impl Actor {
         if let Some(reply) = close_reply {
             let _ = reply.send(());
         }
+    }
+}
+
+async fn next_load(
+    user_data: &mut Option<RoomUserData>,
+) -> Option<(String, Result<Loaded, ErrorCode>)> {
+    match user_data {
+        Some(room) if !room.loads.is_empty() => room.loads.join_next().await?.ok(),
+        _ => pending().await,
     }
 }
 

@@ -23,7 +23,9 @@ const DB_FILE: &str = "relay.sqlite";
 const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 const WRITE_QUEUE: usize = 64;
 const READ_POOL: usize = 4;
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
+const MATCH_REPORT_TTL_SECS: i64 = 30 * 24 * 60 * 60;
+const MATCH_REPORT_LIMIT: i64 = 10_000;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum StoreError {
@@ -145,7 +147,8 @@ impl ConfigStore {
         let connection = open_connection(&db_path, true)?;
         let exists = connection
             .query_row(
-                "SELECT 1 FROM matchmaking_settings WHERE id = 1",
+                "SELECT 1 FROM matchmaking_settings
+                 WHERE id = 1 AND COALESCE(servers_match_end_url, '') <> ''",
                 [],
                 |_| Ok(()),
             )
@@ -173,6 +176,60 @@ impl ConfigStore {
             .write()
             .unwrap_or_else(|error| error.into_inner()) = cache;
         Ok(store)
+    }
+
+    /// Remembers an accepted match until Matchmaking has been told it ended.
+    pub async fn add_match_report(&self, match_id: String) -> Result<(), StoreError> {
+        self.write(move |connection| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| StoreError::WriteFailed)?
+                .as_secs() as i64;
+            connection
+                .execute(
+                    "INSERT OR IGNORE INTO match_reports (match_id, created_at) VALUES (?1, ?2)",
+                    params![match_id, now],
+                )
+                .map_err(|_| StoreError::WriteFailed)?;
+            // Matchmaking releases a match by itself after 30 days.
+            connection
+                .execute(
+                    "DELETE FROM match_reports WHERE created_at < ?1 OR rowid NOT IN
+                     (SELECT rowid FROM match_reports ORDER BY rowid DESC LIMIT ?2)",
+                    params![now - MATCH_REPORT_TTL_SECS, MATCH_REPORT_LIMIT],
+                )
+                .map_err(|_| StoreError::WriteFailed)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Oldest first.
+    pub async fn match_reports(&self) -> Result<Vec<String>, StoreError> {
+        self.read(|connection| {
+            let mut statement = connection
+                .prepare("SELECT match_id FROM match_reports ORDER BY rowid")
+                .map_err(|_| StoreError::ReadFailed)?;
+            statement
+                .query_map([], |row| row.get(0))
+                .map_err(|_| StoreError::ReadFailed)?
+                .collect::<Result<_, _>>()
+                .map_err(|_| StoreError::ReadFailed)
+        })
+        .await
+    }
+
+    pub async fn remove_match_report(&self, match_id: String) -> Result<(), StoreError> {
+        self.write(move |connection| {
+            connection
+                .execute(
+                    "DELETE FROM match_reports WHERE match_id = ?1",
+                    params![match_id],
+                )
+                .map_err(|_| StoreError::WriteFailed)?;
+            Ok(())
+        })
+        .await
     }
 
     pub(crate) fn admission(&self) -> bool {
@@ -645,7 +702,12 @@ fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
                 servers_online_url TEXT,
                 servers_offline_url TEXT,
                 servers_deregister_url TEXT,
-                registration_key TEXT
+                registration_key TEXT,
+                servers_match_end_url TEXT
+             );
+             CREATE TABLE IF NOT EXISTS match_reports (
+                match_id TEXT PRIMARY KEY,
+                created_at INTEGER NOT NULL
              );
              CREATE TABLE IF NOT EXISTS transport_settings (
                 id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -653,6 +715,17 @@ fn migrate(connection: &mut Connection) -> Result<(), StoreError> {
              );",
         )
         .map_err(|_| StoreError::WriteFailed)?;
+    if connection
+        .prepare("SELECT servers_match_end_url FROM matchmaking_settings")
+        .is_err()
+    {
+        connection
+            .execute(
+                "ALTER TABLE matchmaking_settings ADD COLUMN servers_match_end_url TEXT",
+                [],
+            )
+            .map_err(|_| StoreError::WriteFailed)?;
+    }
     let version: Option<i64> = connection
         .query_row("SELECT MAX(version) FROM schema_migrations", [], |row| {
             row.get(0)
@@ -780,6 +853,15 @@ fn persist_matchmaking_seed_or_backfill(
         .map_err(|_| StoreError::ReadFailed)?;
     if existing.is_none() {
         persist_matchmaking_settings(connection, seed)?;
+    } else if let Some(url) = &seed.servers_match_end_url {
+        // Databases written before this URL existed take it from the environment.
+        connection
+            .execute(
+                "UPDATE matchmaking_settings SET servers_match_end_url = ?1
+                 WHERE id = 1 AND COALESCE(servers_match_end_url, '') = ''",
+                params![url],
+            )
+            .map_err(|_| StoreError::WriteFailed)?;
     }
     Ok(())
 }
@@ -792,8 +874,9 @@ fn persist_matchmaking_settings(
         .execute(
             "INSERT INTO matchmaking_settings (
                 id, auto_register, region, control_url, servers_register_url,
-                servers_online_url, servers_offline_url, servers_deregister_url, registration_key
-             ) VALUES (1, ?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7)
+                servers_online_url, servers_offline_url, servers_deregister_url, registration_key,
+                servers_match_end_url
+             ) VALUES (1, ?1, ?2, NULL, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(id) DO UPDATE SET
                 auto_register = excluded.auto_register,
                 region = excluded.region,
@@ -802,7 +885,8 @@ fn persist_matchmaking_settings(
                 servers_online_url = excluded.servers_online_url,
                 servers_offline_url = excluded.servers_offline_url,
                 servers_deregister_url = excluded.servers_deregister_url,
-                registration_key = excluded.registration_key",
+                registration_key = excluded.registration_key,
+                servers_match_end_url = excluded.servers_match_end_url",
             params![
                 settings.auto_register as i64,
                 settings.region,
@@ -810,7 +894,8 @@ fn persist_matchmaking_settings(
                 settings.servers_online_url,
                 settings.servers_offline_url,
                 settings.servers_deregister_url,
-                settings.registration_key
+                settings.registration_key,
+                settings.servers_match_end_url
             ],
         )
         .map_err(|_| StoreError::WriteFailed)?;
@@ -821,7 +906,8 @@ fn load_matchmaking_settings(connection: &Connection) -> Result<MatchmakingSetti
     connection
         .query_row(
             "SELECT auto_register, region, servers_register_url, servers_online_url,
-                    servers_offline_url, servers_deregister_url, registration_key
+                    servers_offline_url, servers_deregister_url, registration_key,
+                    servers_match_end_url
              FROM matchmaking_settings WHERE id = 1",
             [],
             |row| {
@@ -834,6 +920,7 @@ fn load_matchmaking_settings(connection: &Connection) -> Result<MatchmakingSetti
                     servers_offline_url: empty_to_none(row.get(4)?),
                     servers_deregister_url: empty_to_none(row.get(5)?),
                     registration_key: empty_to_none(row.get(6)?),
+                    servers_match_end_url: empty_to_none(row.get(7)?),
                 })
             },
         )

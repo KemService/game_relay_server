@@ -16,6 +16,7 @@ pub struct Relay(pub(super) Arc<PublicState>);
 #[derive(Default)]
 pub(super) struct Lifecycle {
     registration: Option<JoinHandle<()>>,
+    reporter: Option<JoinHandle<()>>,
     pub(super) shutting_down: bool,
 }
 
@@ -43,17 +44,24 @@ impl Relay {
         if lifecycle.registration.is_none() && !lifecycle.shutting_down {
             lifecycle.registration = self.0.spawn_registration(RegisterMode::Boot);
         }
+        if lifecycle.reporter.is_none() && !lifecycle.shutting_down {
+            lifecycle.reporter = Some(tokio::spawn(Arc::clone(&self.0).report_matches()));
+        }
     }
 
     pub async fn shutdown(&self) {
         let state = &self.0;
-        let (registration, rooms) = {
+        let (registration, reporter, rooms) = {
             let mut lifecycle = state
                 .lifecycle
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             lifecycle.shutting_down = true;
-            (lifecycle.registration.take(), state.rooms.close_admission())
+            (
+                lifecycle.registration.take(),
+                lifecycle.reporter.take(),
+                state.rooms.close_admission(),
+            )
         };
         let close = async {
             futures_util::future::join_all(rooms.iter().map(|room| room.close_on_shutdown())).await;
@@ -63,6 +71,13 @@ impl Relay {
                     let _ = slots.acquire_many(count).await;
                 }
             }
+            // Data first, then the end of the match. What does not fit in the
+            // grace period is reported on the next boot.
+            state.rooms.user_data().flushed().await;
+            if let Some(reporter) = reporter {
+                reporter.abort();
+            }
+            state.send_match_reports().await;
         };
         let unregister = async {
             if let Some(task) = registration {

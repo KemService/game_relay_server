@@ -6,3 +6,4 @@ mod matchmaking;
 pub mod protocol;
 pub mod room;
 pub mod transport;
+mod user_data;

@@ -16,7 +16,10 @@ use std::{
 
 use tokio::{sync::Semaphore, time::Instant};
 
-use crate::config::{AdminConfig, StartupConfig};
+use crate::{
+    config::{AdminConfig, StartupConfig},
+    user_data::UserDataHub,
+};
 
 use super::{
     AcceptedMatch, Allocation, CreatedDirect, PeerId, RoomCounts, RoomError, RoomHandle, RoomId,
@@ -36,6 +39,7 @@ pub struct RoomManager {
     reconnect_grace: Duration,
     max_packet_size: usize,
     pre_master_capacity: usize,
+    hub: Arc<UserDataHub>,
 }
 
 #[derive(Default)]
@@ -84,6 +88,10 @@ impl RoomManager {
             reconnect_grace: config.reconnect_grace,
             max_packet_size: config.max_packet_size_bytes,
             pre_master_capacity: config.pre_master_queue_size,
+            hub: Arc::new(
+                UserDataHub::new(config.matchmaking_ca_cert.as_deref(), config.log_level)
+                    .map_err(|_| RoomError::Unavailable)?,
+            ),
         })
     }
 
@@ -92,6 +100,10 @@ impl RoomManager {
         self.max_bots.store(admin.max_bots, Ordering::Relaxed);
         self.empty_timeout_sec
             .store(admin.room_empty_timeout_sec, Ordering::Relaxed);
+    }
+
+    pub(crate) fn user_data(&self) -> &Arc<UserDataHub> {
+        &self.hub
     }
 
     fn player_limit(&self) -> usize {

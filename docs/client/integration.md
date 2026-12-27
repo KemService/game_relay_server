@@ -206,6 +206,7 @@ Each player:
 - The server picks the Master from the Matchmaking data. If that player is late, another player becomes Master 10 seconds after the first join (server setting), with reason `fallback_timeout`. Never assume who the Master is.
 - Until the match starts, a player who leaves for good closes the room with `start_timeout`. So does a lobby that does not fill in time.
 - Snapshots include `player_id` and `team`, and no `invite_code`.
+- If the match carries user data, [`USER_DATA`](protocol.md#user-data) events follow with each joined player's `user_data`. The Master changes it with `UPDATE_USER_DATA`; send the final values before `CLOSE_ROOM`.
 
 ## After admission
 

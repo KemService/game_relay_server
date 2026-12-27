@@ -125,14 +125,14 @@ A transport switched on uses the settings already running, not values still wait
 | `pending_verify` | Register succeeded; waiting for Matchmaking to call verify. |
 | `verified` | Matchmaking may allocate matches. Discovery reports `matchmaking_enabled: true`. |
 
-Editable fields: `MATCHMAKING_AUTO_REGISTER`, `REGION`, the four `MM_SERVERS_*_URL` values, and `MM_REGISTRATION_KEY`. The API returns `registration_key_set` instead of the key itself.
+Editable fields: `MATCHMAKING_AUTO_REGISTER`, `REGION`, the five `MM_SERVERS_*_URL` values, and `MM_REGISTRATION_KEY`. The API returns `registration_key_set` instead of the key itself.
 
 `CONTROL_URL` is not edited here. It always comes from the environment.
 
 Rules:
 
 - Connection URLs must be HTTPS.
-- While status is not `unregistered`, changing URLs, region, or the Registration Key returns `409` / `CONFLICT`. Deregister first.
+- While status is not `unregistered`, changing URLs, region, or the Registration Key returns `409` / `CONFLICT`. Deregister first. The match end URL can be changed at any time.
 - Register requires `CLIENT_HOST` and a complete connection set.
 - Register is a no-op success if already pending verify or verified.
 - Deregister calls Matchmaking `/deregister` and clears local enrollment. If the remote call fails, local enrollment is still cleared and the response includes a warning.

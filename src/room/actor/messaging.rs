@@ -51,6 +51,13 @@ impl Actor {
                 self.relay(peer, master, action, target, payload, now)?;
                 return Ok((None, None));
             }
+            RoomControl::UpdateUserData {
+                player_id,
+                user_data,
+            } => {
+                self.update_user_data(peer, &player_id, user_data, now)?;
+                return Ok((None, None));
+            }
             control => control,
         };
         if matches!(control, RoomControl::Start) && matches!(self.mode, Mode::Matchmaking { .. }) {
@@ -108,9 +115,9 @@ impl Actor {
                 );
                 Ok((None, close))
             }
-            RoomControl::Chat { .. } | RoomControl::Relay { .. } => {
-                Err(RoomError::InvalidAdmission)
-            }
+            RoomControl::Chat { .. }
+            | RoomControl::Relay { .. }
+            | RoomControl::UpdateUserData { .. } => Err(RoomError::InvalidAdmission),
             RoomControl::Lock(locked) => {
                 if self.locked != locked {
                     self.locked = locked;
@@ -203,7 +210,7 @@ impl Actor {
         }
     }
 
-    fn deliver(
+    pub(super) fn deliver(
         &mut self,
         packet: Bytes,
         recipients: impl IntoIterator<Item = PeerId>,

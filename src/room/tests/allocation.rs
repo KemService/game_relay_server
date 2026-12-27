@@ -28,18 +28,21 @@ async fn accept_replay_keeps_original_ttl_and_drain_only_blocks_new_matches() {
                 team: 0,
                 preferred: true,
                 token: format!("first-{suffix}"),
+                data_token: None,
             },
             MatchMember {
                 player_id: Some("second".into()),
                 team: 1,
                 preferred: false,
                 token: format!("second-{suffix}"),
+                data_token: None,
             },
             MatchMember {
                 player_id: None,
                 team: 0,
                 preferred: false,
                 token: format!("bot-{suffix}"),
+                data_token: None,
             },
         ]
     };
@@ -49,14 +52,14 @@ async fn accept_replay_keeps_original_ttl_and_drain_only_blocks_new_matches() {
         token_ttl_seconds: ttl,
     };
     rooms
-        .accept_match(admin, "match-1".into(), roster(1), response(3))
+        .accept_match(admin, "match-1".into(), roster(1), None, response(3))
         .expect("accept first match");
     let room = rooms.by_match_id("match-1").expect("lookup match");
     assert_eq!(rooms.counts(), RoomCounts::default());
     let mut second = roster(2);
     second.remove(1);
     assert!(matches!(
-        rooms.accept_match(admin, "match-2".into(), second, response(3)),
+        rooms.accept_match(admin, "match-2".into(), second, None, response(3)),
         Err(RoomError::ServerFull)
     ));
     let (first_room, first) = rooms.by_match_token("first-1").expect("first token");
@@ -78,12 +81,12 @@ async fn accept_replay_keeps_original_ttl_and_drain_only_blocks_new_matches() {
     assert!(rooms.by_match_token("first-1").is_none());
     tokio::time::advance(Duration::from_secs(2)).await;
     let replay = rooms
-        .accept_match(admin, "match-1".into(), roster(2), response(99))
+        .accept_match(admin, "match-1".into(), roster(2), None, response(99))
         .expect("replay while draining");
     assert_eq!(replay.token_ttl_seconds, 3);
     assert!(rooms.by_match_token("second-2").is_none());
     assert!(matches!(
-        rooms.accept_match(admin, "match-2".into(), roster(2), response(3)),
+        rooms.accept_match(admin, "match-2".into(), roster(2), None, response(3)),
         Err(RoomError::Draining)
     ));
     tokio::time::advance(Duration::from_secs(1)).await;
@@ -96,7 +99,7 @@ async fn accept_replay_keeps_original_ttl_and_drain_only_blocks_new_matches() {
     assert_eq!(rooms.reserved_rooms(), 0);
     assert_eq!(
         rooms
-            .accept_match(admin, "match-1".into(), roster(2), response(99))
+            .accept_match(admin, "match-1".into(), roster(2), None, response(99))
             .expect("replay closed room")
             .token_ttl_seconds,
         3
@@ -104,7 +107,7 @@ async fn accept_replay_keeps_original_ttl_and_drain_only_blocks_new_matches() {
     rooms.set_draining(false);
     assert!(
         rooms
-            .accept_match(admin, "match-2".into(), roster(2), response(3))
+            .accept_match(admin, "match-2".into(), roster(2), None, response(3))
             .is_ok()
     );
 }

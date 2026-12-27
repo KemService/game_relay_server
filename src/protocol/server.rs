@@ -112,6 +112,11 @@ pub enum Event {
         scope: ChatScope,
         message: String,
     },
+    UserData {
+        player_id: String,
+        user_data: Option<serde_json::Value>,
+        error_code: Option<ErrorCode>,
+    },
 }
 
 impl Event {
@@ -127,6 +132,7 @@ impl Event {
             Self::InviteCodeChanged(_) => 0x1C,
             Self::MatchStarted(_) => 0x1E,
             Self::ChatMessage { .. } => 0x27,
+            Self::UserData { .. } => 0x28,
         }
     }
 }

@@ -185,6 +185,9 @@ impl Actor {
                 self.announce_start(Some(peer), now);
             }
         }
+        if let Some((player_id, _)) = self.player_details.get(&peer).cloned() {
+            self.join_user_data(peer, &player_id, now);
+        }
         Ok(peer)
     }
 
@@ -314,6 +317,7 @@ impl Actor {
         if start {
             self.announce_start(Some(peer), now);
         }
+        self.replay_user_data(peer, now);
         Ok(peer)
     }
 }

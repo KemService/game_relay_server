@@ -36,6 +36,10 @@ async fn accepts_match_on_control_and_admits_only_original_human_tokens() {
                 "MM_SERVERS_DEREGISTER_URL",
                 "https://matchmaking.example/api/internal/servers/deregister",
             )
+            .env(
+                "MM_SERVERS_MATCH_END_URL",
+                "https://matchmaking.example/api/internal/servers/match-end",
+            )
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43)))
             .env("MAX_ROOMS", "10")
             .env("MAX_PLAYERS", "2")

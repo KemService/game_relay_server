@@ -46,6 +46,7 @@ pub struct MatchmakingConfig {
     pub servers_online_url: Url,
     pub servers_offline_url: Url,
     pub servers_deregister_url: Url,
+    pub servers_match_end_url: Url,
     pub registration_key: String,
     pub ca_cert: Option<PathBuf>,
     pub register_retry_max: u32,
@@ -60,6 +61,7 @@ pub struct MatchmakingSettings {
     pub servers_online_url: Option<String>,
     pub servers_offline_url: Option<String>,
     pub servers_deregister_url: Option<String>,
+    pub servers_match_end_url: Option<String>,
     pub registration_key: Option<String>,
 }
 
@@ -167,6 +169,10 @@ impl MatchmakingSettings {
                 "MM_SERVERS_DEREGISTER_URL",
                 Some("/api/internal/servers/deregister"),
             )?,
+            servers_match_end_url: optional_https(
+                "MM_SERVERS_MATCH_END_URL",
+                Some("/api/internal/servers/match-end"),
+            )?,
             registration_key: optional_registration_key("MM_REGISTRATION_KEY")?,
         };
         Ok(settings)
@@ -178,6 +184,7 @@ impl MatchmakingSettings {
             && self.servers_online_url.is_some()
             && self.servers_offline_url.is_some()
             && self.servers_deregister_url.is_some()
+            && self.servers_match_end_url.is_some()
             && self.registration_key.is_some()
     }
 
@@ -246,6 +253,14 @@ impl MatchmakingConfig {
                     .ok_or(ConfigError::Missing("MM_SERVERS_DEREGISTER_URL"))?,
                 "/api/internal/servers/deregister",
             )?,
+            servers_match_end_url: https_endpoint_value(
+                "MM_SERVERS_MATCH_END_URL",
+                settings
+                    .servers_match_end_url
+                    .as_deref()
+                    .ok_or(ConfigError::Missing("MM_SERVERS_MATCH_END_URL"))?,
+                "/api/internal/servers/match-end",
+            )?,
             registration_key,
             ca_cert,
             register_retry_max,
@@ -261,6 +276,7 @@ pub struct MatchmakingUpdate {
     pub servers_online_url: Option<String>,
     pub servers_offline_url: Option<String>,
     pub servers_deregister_url: Option<String>,
+    pub servers_match_end_url: Option<String>,
     pub registration_key: Option<String>,
 }
 
@@ -275,6 +291,7 @@ pub fn validate_matchmaking_patch(
         servers_online_url,
         servers_offline_url,
         servers_deregister_url,
+        servers_match_end_url,
         registration_key,
     } = update;
     let mut next = current.clone();
@@ -314,6 +331,13 @@ pub fn validate_matchmaking_patch(
             "MM_SERVERS_DEREGISTER_URL",
             &value,
             Some("/api/internal/servers/deregister"),
+        )?;
+    }
+    if let Some(value) = servers_match_end_url {
+        next.servers_match_end_url = optional_https_value(
+            "MM_SERVERS_MATCH_END_URL",
+            &value,
+            Some("/api/internal/servers/match-end"),
         )?;
     }
     if let Some(value) = registration_key

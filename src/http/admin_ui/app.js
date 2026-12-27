@@ -41,6 +41,7 @@ const MATCHMAKING_FIELDS = [
   ["MM_SERVERS_ONLINE_URL", "Online URL"],
   ["MM_SERVERS_OFFLINE_URL", "Offline URL"],
   ["MM_SERVERS_DEREGISTER_URL", "Deregister URL"],
+  ["MM_SERVERS_MATCH_END_URL", "Match end URL"],
 ];
 
 const MATCHMAKING_LABELS = {
@@ -49,6 +50,7 @@ const MATCHMAKING_LABELS = {
   MM_SERVERS_ONLINE_URL: "Online URL",
   MM_SERVERS_OFFLINE_URL: "Offline URL",
   MM_SERVERS_DEREGISTER_URL: "Deregister URL",
+  MM_SERVERS_MATCH_END_URL: "Match end URL",
   MATCHMAKING_AUTO_REGISTER: "Auto-register",
   registration_key_set: "Registration key set",
 };
@@ -604,6 +606,7 @@ function renderMatchmaking(data, session) {
     [MATCHMAKING_LABELS.MM_SERVERS_ONLINE_URL, data.MM_SERVERS_ONLINE_URL || "", "MM_SERVERS_ONLINE_URL"],
     [MATCHMAKING_LABELS.MM_SERVERS_OFFLINE_URL, data.MM_SERVERS_OFFLINE_URL || "", "MM_SERVERS_OFFLINE_URL"],
     [MATCHMAKING_LABELS.MM_SERVERS_DEREGISTER_URL, data.MM_SERVERS_DEREGISTER_URL || "", "MM_SERVERS_DEREGISTER_URL"],
+    [MATCHMAKING_LABELS.MM_SERVERS_MATCH_END_URL, data.MM_SERVERS_MATCH_END_URL || "", "MM_SERVERS_MATCH_END_URL"],
     [MATCHMAKING_LABELS.registration_key_set, data.registration_key_set, "registration_key_set"],
   ]);
   const controls = $("matchmaking-controls");
@@ -678,12 +681,6 @@ function renderMatchmaking(data, session) {
   edit.className = "secondary";
   edit.textContent = "Edit connection";
   edit.addEventListener("click", () => {
-    if (data.status !== "unregistered") {
-      const message = "Deregister before editing the connection.";
-      showError("error", message);
-      showToast(message, { variant: "error" });
-      return;
-    }
     openMatchmakingModal(data, session);
   });
   controls.appendChild(edit);
@@ -691,9 +688,11 @@ function renderMatchmaking(data, session) {
 
 function openMatchmakingModal(data, session) {
   const form = $("matchmaking-form");
+  // Only the match end URL may change without deregistering.
+  const locked = data.status !== "unregistered";
   form.innerHTML = MATCHMAKING_FIELDS.map(([key, label]) =>
-    `<label for="mm-${key}">${escapeHtml(label)} <span class="env-key">${escapeHtml(key)}</span></label><input id="mm-${key}" name="${key}" type="text" value="${escapeHtml(data[key] || "")}">`
-  ).join("") + `<label for="mm-key">Registration key <span class="env-key">MM_REGISTRATION_KEY</span></label><input id="mm-key" name="MM_REGISTRATION_KEY" type="password" placeholder="Leave blank to keep the current key" value="">`;
+    `<label for="mm-${key}">${escapeHtml(label)} <span class="env-key">${escapeHtml(key)}</span></label><input id="mm-${key}" name="${key}" type="text" value="${escapeHtml(data[key] || "")}"${locked && key !== "MM_SERVERS_MATCH_END_URL" ? " readonly" : ""}>`
+  ).join("") + `<label for="mm-key">Registration key <span class="env-key">MM_REGISTRATION_KEY</span></label><input id="mm-key" name="MM_REGISTRATION_KEY" type="password" placeholder="Leave blank to keep the current key" value=""${locked ? " readonly" : ""}>`;
   $("matchmaking-modal").classList.remove("hidden");
   $("matchmaking-error").textContent = "";
   form.onsubmit = async (event) => {

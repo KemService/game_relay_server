@@ -134,6 +134,7 @@ sequenceDiagram
     M-->>R: 201
     M->>R: POST /internal/rooms/accept (Bearer server_secret)
     R-->>M: client_host, client_port, token_ttl_seconds
+    R->>M: POST match-end when a match room is gone
     R->>M: POST offline on shutdown, online on next start
 ```
 
@@ -149,6 +150,7 @@ The URLs are the `MM_SERVERS_*_URL` values. Requests time out after 5 seconds an
 | online | `server_secret` | `204` | Start, when already verified |
 | offline | `server_secret` | `204` | Graceful shutdown (best effort) |
 | deregister | `server_secret` | `204` | Operator deregisters |
+| match-end | `server_secret` | `204` | An accepted match is over or was cancelled |
 
 `online`, `offline` and `deregister` have no body. Register sends the callback URLs, built from `CONTROL_URL` (any path on it is replaced):
 
@@ -168,6 +170,8 @@ The URLs are the `MM_SERVERS_*_URL` values. Requests time out after 5 seconds an
 ```
 
 `region` is omitted when unset.
+
+match-end sends `{ "match_id": "match-42" }`. The Relay saves the ID before it answers Accept and keeps sending it until Matchmaking answers `204`, also after a restart, waiting 2 to 60 seconds between failures. `400` and `403` are final and drop the report. Changed `user_data` is written first. Saved IDs older than 30 days, or beyond 10,000, are dropped.
 
 Register and online are retried up to `REGISTER_RETRY_MAX` times, 2 seconds apart, on network errors, `429` and `5xx`. A `401` to `online` makes the Relay drop the secret and register again with the same `verification_code`. A `409` to register needs operator action.
 
@@ -196,8 +200,10 @@ Register and online are retried up to `REGISTER_RETRY_MAX` times, 2 seconds apar
 {
   "match_id": "match-42",
   "mode": "duel",
+  "user_data_url": "https://users.example/api/v1/data",
   "players": [
-    { "player_id": "p1", "team": 1, "is_bot": false, "is_room_master": true,  "join_token": "<token>" },
+    { "player_id": "p1", "team": 1, "is_bot": false, "is_room_master": true,  "join_token": "<token>",
+      "data_token": "<data token>", "data_token_expires_at": "2026-01-01T00:00:00Z" },
     { "player_id": "p2", "team": 2, "is_bot": false, "is_room_master": false, "join_token": "<token>" },
     { "bot_id": "bot-1", "team": 2, "is_bot": true,  "is_room_master": false, "join_token": "<token>" }
   ]
@@ -210,6 +216,13 @@ Rules:
 - A human has `player_id` and no `bot_id`. A bot has `bot_id`, no `player_id`, and cannot be Master.
 - Between 1 and `ROOM_MAX_PLAYERS` humans, with unique IDs and at most one Master.
 - `join_token`: non-blank, at most 1024 bytes, unique on this Relay. Matchmaking generates it and hands it to the game client.
+- `user_data_url`, `data_token` and `data_token_expires_at` are optional. The URL is `http` or `https` without credentials, at most 2048 bytes. A token is at most 1024 printable ASCII bytes.
+
+### Player user_data
+
+With a `user_data_url`, the Relay `GET`s it with `Authorization: Bearer <data_token>` when that player first joins, and shares the result with the room ([`USER_DATA`](../client/protocol.md#user-data)). A member who never joins is never read or written. When the room closes, the Relay `PUT`s `{ "user_data", "version" }` for each player whose data the Master changed. On `409` it writes once more with the current `version`, so the Master's copy wins. Network errors, `429` and `5xx` are retried 5 times; `400`, `401` and `403` are not.
+
+Tokens and data are held in memory only, so a crash loses the changes of running matches. A token must outlive the matchmaking wait and the match, so set Matchmaking's `USER_SERVICE_DATA_TOKEN_TTL_SEC` accordingly. `MM_CA_CERT_PATH` also applies to these requests.
 
 Success:
 
@@ -284,12 +297,13 @@ All return:
   "MM_SERVERS_ONLINE_URL": "https://…/api/internal/servers/online",
   "MM_SERVERS_OFFLINE_URL": "https://…/api/internal/servers/offline",
   "MM_SERVERS_DEREGISTER_URL": "https://…/api/internal/servers/deregister",
+  "MM_SERVERS_MATCH_END_URL": "https://…/api/internal/servers/match-end",
   "registration_key_set": true,
   "status": "unregistered"
 }
 ```
 
-`PATCH` accepts the upper-case fields plus `MM_REGISTRATION_KEY`; an empty key keeps the stored one. Changing a URL, region or key while enrolled is `409`. Deregister may add `warning` when the remote call failed. Register returns `422` without `CLIENT_HOST` and a complete connection set, and `503` if registration fails.
+`PATCH` accepts the upper-case fields plus `MM_REGISTRATION_KEY`; an empty key keeps the stored one. Changing a URL, region or key while enrolled is `409`, except `MM_SERVERS_MATCH_END_URL`. Deregister may add `warning` when the remote call failed. Register returns `422` without `CLIENT_HOST` and a complete connection set, and `503` if registration fails.
 
 ### Transport endpoints
 

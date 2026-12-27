@@ -95,6 +95,7 @@ pub(crate) struct MatchMember {
     pub team: i64,
     pub preferred: bool,
     pub token: String,
+    pub data_token: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -113,6 +114,10 @@ pub(crate) enum RoomControl {
         reason: String,
     },
     Lock(bool),
+    UpdateUserData {
+        player_id: String,
+        user_data: serde_json::Value,
+    },
     Chat {
         target: Option<PeerId>,
         message: String,

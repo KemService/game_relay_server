@@ -74,6 +74,10 @@ fn direct_rooms_and_matchmaking_can_be_enabled_independently() {
                 "MM_SERVERS_DEREGISTER_URL",
                 "https://matchmaking.example/api/internal/servers/deregister",
             )
+            .env(
+                "MM_SERVERS_MATCH_END_URL",
+                "https://matchmaking.example/api/internal/servers/match-end",
+            )
             .env("MM_REGISTRATION_KEY", format!("mm_reg_{}", "A".repeat(43))),
     );
     assert_eq!(
