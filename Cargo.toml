@@ -1,6 +1,6 @@
 [package]
 name = "game_relay_server"
-version = "0.1.0"
+version = "1.0.0-beta"
 edition = "2024"
 
 [dependencies]
@@ -12,7 +12,7 @@ futures-util = { version = "0.3", features = ["sink"] }
 getrandom = "0.4"
 kcp = "0.6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 subtle = "2"
@@ -24,7 +24,7 @@ url = "2"
 
 [dev-dependencies]
 rcgen = "0.13"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }

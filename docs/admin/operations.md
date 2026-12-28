@@ -74,7 +74,7 @@ The process reads the **process environment**. It does not load `.env` by itself
 
 ## Run the binary
 
-Requirements: a Rust toolchain that can build edition 2024, or the published binary.
+Requirements: Rust 1.95 or later and a C compiler, because SQLite is built from source. Use GCC or Clang on Linux and macOS, and the Visual Studio C++ Build Tools on Windows. Releases contain source code only, no prebuilt binary or image.
 
 Linux or macOS:
 
@@ -107,7 +107,7 @@ Matchmaking URL and key variables can stay empty until you register from Admin. 
 
 Before Register, set:
 
-- `CLIENT_HOST` (and `CLIENT_PORT` if it differs from `HTTP_PORT`) to the address game clients use
+- `CLIENT_HOST` (and `CLIENT_PORT` if it differs from `WS_PORT`) to the address game clients use
 - `CONTROL_URL` to the origin Matchmaking will call (usually an internal TLS proxy in front of the control listener)
 - The five `MM_SERVERS_*_URL` values, copied in full from Matchmaking Admin
 - `MM_REGISTRATION_KEY` (`mm_reg_` plus 43 characters)
@@ -154,7 +154,7 @@ The image runs as uid `10001` and sets `DATA_DIR=/data`.
 - Terminate public TLS on a proxy if clients use `wss://`, and set `PUBLIC_WS_SECURE=true` so discovery advertises a secure WebSocket.
 - Set `WS_ALLOWED_ORIGINS` to a comma-separated Origin list for WebGL. `*` allows any Origin. Native clients may omit `Origin`.
 - `CONTROL_URL` must be the origin Matchmaking and Admin API callers use. Those callers must reach the proxy and trust its certificate.
-- Publish the control port only on a trusted network. The Admin UI is served from that listener.
+- Publish the control port only on a trusted network. The Admin UI is served from that listener over plain HTTP, and `docker-compose.yml` publishes it on every network interface. Block it with a firewall, or change the mapping to `127.0.0.1:` when nothing outside the machine calls it.
 
 ## Control API
 
