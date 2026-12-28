@@ -46,7 +46,7 @@ No length prefix: `ikcp_recv` returns one whole message. A message is split into
 
 | You do | Effect |
 | --- | --- |
-| Send close `03 E8` (`1000`), keep updating until acknowledged | You leave; seat freed |
+| Send close `03 E8` (`1000`), keep updating until acknowledged | You leave. Lobby: seat freed. Match: seat kept until the room closes |
 | Send another close code, such as `03 E9` (`1001`) | Seat reserved, noticed at once |
 | Just close the UDP socket | Seat reserved, but noticed only after the idle timeout |
 

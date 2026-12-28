@@ -60,10 +60,10 @@ Native clients may omit `Origin`. Browsers always send it; the operator must all
 
 | You do | Effect |
 | --- | --- |
-| Close with code `1000`, or a close frame without a code | You leave; seat freed at once |
-| Close with another code, or the socket breaks | Seat reserved for [reconnect](../commands/reconnect.md) (default 15 seconds) |
+| Close with code `1000`, or a close frame without a code | You leave. Lobby: seat freed at once. Match: seat kept until the room closes |
+| Close with another code, or the socket breaks | Seat reserved for [reconnect](../commands/reconnect.md). Lobby: default 15 seconds. Match: until the room closes |
 
-Some libraries or platforms send `1000` when the app is suspended or the object is destroyed. Close with another code if you want to come back.
+Some libraries or platforms send `1000` when the app is suspended or the object is destroyed. In the lobby, close with another code if you want to come back.
 
 ## Exchange on the wire
 

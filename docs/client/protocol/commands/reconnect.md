@@ -117,7 +117,7 @@ Others receive [`PEER_JOINED`](../events/peer-joined.md) with `reason: "reconnec
 
 | `error_code` | When |
 | --- | --- |
-| `INVALID_TOKEN` | Unknown or replaced token, the grace period ended, or the server has not noticed the drop yet |
+| `INVALID_TOKEN` | Unknown or replaced token, you were kicked, the room closed, the lobby grace period ended, or the server has not noticed the drop yet |
 
 A failed authentication sends the `0x06` response with header `peer_id = 0`, then closes the connection with code `1008`. Open a new connection to try again.
 
@@ -126,7 +126,9 @@ It can also fail with `INVALID_REQUEST`, `INVALID_FRAME`, `PACKET_TOO_LARGE` or 
 ## Client notes
 
 - Replace the stored token after every successful join or reconnect.
-- The grace period is 15 seconds by default, counted from when the server notices the drop.
+- During a match the token works until the room closes, also after you left with close code `1000`.
+- In the lobby you have the grace period (15 seconds by default), counted from when the server notices the drop.
+- A match where nobody is connected or inside a grace period is closed.
 - A silent network failure is noticed only after the idle timeout (default 45 seconds). Until then `RECONNECT` returns `INVALID_TOKEN`, so retry every few seconds for about a minute.
 - Events you missed are not replayed. Rebuild your state from the snapshot and ask the Master for game state.
 

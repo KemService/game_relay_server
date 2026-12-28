@@ -15,7 +15,7 @@ The `data` of a successful [`AUTH_JOIN`](commands/auth-join.md), [`JOIN_DIRECT_M
 | `players[].peer_id` | u16 | Room id |
 | `players[].player_id` | string or `null` | Matchmaking id; `null` in Direct rooms |
 | `players[].team` | integer or `null` | Matchmaking team; `null` in Direct rooms |
-| `players[].connected` | boolean | `false`: dropped, may still reconnect |
+| `players[].connected` | boolean | `false`: absent, may still reconnect |
 | `locked` | boolean | New guests are blocked |
 | `start_deadline_at` | string or `null` | The room closes if the match has not started by then. `null` after the start |
 | `started_at` | string or `null` | Set once the match starts |

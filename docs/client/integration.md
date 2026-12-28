@@ -233,7 +233,7 @@ Each player connects to `client_host` / `client_port` (the WebSocket port) and s
 - Tokens expire (default 60 seconds). An unknown or used token returns `INVALID_TOKEN`.
 - The match starts automatically once every human player has joined; `START_MATCH` returns `MODE_NOT_ALLOWED`. The last player to join reads `stage: "in_match"` from the snapshot and gets no `MATCH_STARTED`.
 - The server picks the Master from the Matchmaking data. If that player is late, another player becomes Master 10 seconds after the first join (server setting), with reason `fallback_timeout`. Never assume who the Master is.
-- Until the match starts, a player who leaves for good closes the room with `start_timeout`. So does a lobby that does not fill in time.
+- Until the match starts, a player who closes with `1000`, is kicked or outstays the grace period closes the room with `start_timeout`. So does a lobby that does not fill in time.
 - Snapshots include `player_id` and `team`, and no `invite_code`.
 - If the match carries user data, [`USER_DATA`](protocol/events/user-data.md) events follow with each joined player's `user_data`. The Master changes it with [`UPDATE_USER_DATA`](protocol/commands/update-user-data.md); send the final values before `CLOSE_ROOM`.
 
@@ -259,6 +259,7 @@ on_event:
     MATCH_STARTED       -> stage = in_match
     USER_DATA           -> user_data[player_id] = user_data
     KICKED, ROOM_CLOSED -> leave the room, forget the token
+    (stage = in_match: keep the token even after you close with 1000)
 ```
 
 `peer_id` values are per room and are not reused while the room lives. They are unrelated to Matchmaking `player_id`.
@@ -281,7 +282,7 @@ All events: [protocol index](protocol.md#server-frames).
 
 A non-Master gets `NOT_MASTER`, and is disconnected after repeating it several times. Drive the Master UI from `master_peer_id`.
 
-The Master role moves to another player when the Master leaves for good or does not reconnect in time; everyone receives [`MASTER_CHANGED`](protocol/events/master-changed.md). While a dropped Master can still reconnect, they keep the role.
+The Master role moves to another player when the Master closes with code `1000`, is removed, or does not reconnect in time; everyone receives [`MASTER_CHANGED`](protocol/events/master-changed.md). A dropped Master keeps the role during the grace period. A returning Master does not get the role back.
 
 **Plan for migration.** The Relay keeps no game state. A new Master has only what it received before, so broadcast enough state for any player to continue, and let the new Master send a full state after `MASTER_CHANGED`. Do the same for a player who reconnects.
 
@@ -303,7 +304,17 @@ Chat arrives as `CHAT_MESSAGE` with `scope` `room` or `private`. Use it for chat
 
 ## Reconnect
 
-If the connection drops, the server keeps your slot for a grace period (default 15 seconds). Others see `PEER_LEFT` with `reason: "disconnected"`; if you do not return in time they see a second one with `reason: "left"`.
+What happens to your slot depends on whether the match has started.
+
+| | Before the match (lobby) | During the match |
+| --- | --- | --- |
+| Connection drops | Kept for a grace period (default 15 seconds), then freed | Kept until the room closes |
+| You close with `1000` | Freed at once | Kept until the room closes |
+| Others see `PEER_LEFT` | `"disconnected"`, then `"left"` when freed | `"disconnected"` only |
+
+So during a match you can come back at any time, unless you were kicked or the room closed.
+
+**A match with nobody left is cancelled.** The Relay keeps no game state, so a returning player would have nobody to get it from. The room closes as soon as nobody is connected and nobody is inside a grace period: at once if the last players closed with `1000`, otherwise when the grace period of the dropped ones ends.
 
 ```mermaid
 sequenceDiagram
@@ -336,17 +347,19 @@ on_connection_lost(code):
     return to menu
 ```
 
-Store the token somewhere that survives an app restart if players should be able to come back after a crash.
+Store the token somewhere that survives an app restart. It is the only way back into the match: a player who loses it cannot rejoin.
 
-### Leaving for good
+### Leaving
 
-These remove you at once, with no reconnect:
+During a match, closing with code `1000` (over WebSocket, also a close frame without a code) is a "Leave match" button, not a permanent exit. Keep the token and offer "Rejoin". `INVALID_TOKEN` then means the match is over.
 
-- Closing with code `1000` (over WebSocket, also a close frame without a code)
+In the lobby, closing with `1000` frees your slot at once, with no reconnect. If your engine closes sockets with `1000` when the app goes to the background, close with another code instead, so your seat is kept.
+
+These end your place for good, at any stage:
+
 - Being kicked
+- The room closing
 - The server closing with `1001` (server stop or reset)
-
-If your engine closes sockets with `1000` when the app goes to the background, close with another code instead, so your seat is kept.
 
 ## Keepalive and close codes
 

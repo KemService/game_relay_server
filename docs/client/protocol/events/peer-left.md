@@ -39,7 +39,7 @@ KCP        11 00 00 7b 22 64 61 74 61 22 3a 7b 22 70 65 65 72 5f 69 64 22 3a 32 
 }
 ```
 
-**Grace period ended: the seat is freed**
+**Lobby grace period ended: the seat is freed**
 
 ```text
 frame      11 00 00 | {"data":{"peer_id":2,"reason":"left"}}
@@ -59,9 +59,9 @@ KCP        11 00 00 7b 22 64 61 74 61 22 3a 7b 22 70 65 65 72 5f 69 64 22 3a 33 
 
 ## What the client should do
 
-- `disconnected`: mark the player offline but keep the entry. They may send [`RECONNECT`](../commands/reconnect.md).
+- `disconnected`: mark the player offline but keep the entry. They may send [`RECONNECT`](../commands/reconnect.md). During a match this is also what you get when a player closes with code `1000` or outstays the grace period.
 - `left` or `kicked`: remove the entry. That `peer_id` is never used again in this room.
-- A player who closes with code `1000` produces `left` directly, without `disconnected`.
+- In the lobby, a player who closes with code `1000` produces `left` directly, without `disconnected`. `left` is never sent during a match.
 - When the Master leaves, [`MASTER_CHANGED`](master-changed.md) arrives before this event.
 
 ---

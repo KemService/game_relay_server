@@ -52,7 +52,7 @@ while buffer.size >= 4:
 
 | You send | Then | Effect |
 | --- | --- | --- |
-| `00 00 00 02 03 e8` (close `1000`) | close the socket | You leave; seat freed |
+| `00 00 00 02 03 e8` (close `1000`) | close the socket | You leave. Lobby: seat freed. Match: seat kept until the room closes |
 | `00 00 00 02 03 e9` (any other code) | close the socket | Seat reserved, noticed at once |
 | nothing | close the socket | Seat reserved |
 

@@ -182,7 +182,9 @@ pub(super) struct Actor {
     deadlines: Deadlines,
     peers: BTreeMap<PeerId, mpsc::Sender<Bytes>>,
     sessions: BTreeMap<PeerId, Arc<()>>,
-    reserved: BTreeMap<PeerId, Instant>,
+    /// Seats of absent players: the end of the grace period, or `None` for a
+    /// seat held until the room closes.
+    reserved: BTreeMap<PeerId, Option<Instant>>,
     player_details: BTreeMap<PeerId, (String, i64)>,
     reconnect_tokens: BTreeMap<PeerId, String>,
     start_deadline_at: Option<String>,
@@ -239,7 +241,7 @@ impl Actor {
     pub(super) async fn run(mut self, mut inbox: mpsc::Receiver<Command>) {
         let (reason, close_reply, expired_command) = loop {
             let next = self.deadlines.next();
-            let grace = self.reserved.values().copied().min();
+            let grace = self.reserved.values().copied().flatten().min();
             let command = tokio::select! {
                 biased;
                 reason = wait_until(next) => break (reason, None, None),
@@ -304,7 +306,7 @@ impl Actor {
                         .get(&peer)
                         .is_some_and(|active| Arc::ptr_eq(active, &session))
                     {
-                        if permanent {
+                        if permanent && self.stage != RoomStage::InMatch {
                             if let Some(reason) = self.leave(peer, now) {
                                 break (reason, Some(reply), None);
                             }
@@ -317,6 +319,9 @@ impl Actor {
                                 now,
                             );
                         } else if self.detach(peer, now) {
+                            if permanent && let Some(reason) = self.hold(peer, now) {
+                                break (reason, Some(reply), None);
+                            }
                             self.broadcast(
                                 Event::PeerLeft {
                                     peer_id: peer,

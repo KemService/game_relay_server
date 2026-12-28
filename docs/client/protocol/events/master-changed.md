@@ -7,7 +7,7 @@ The Master role moved to another player.
 | Opcode | `0x13` |
 | Direction | Server → client |
 | Header `peer_id` | `0` |
-| Sent when | The Master leaves for good, or does not reconnect within the grace period |
+| Sent when | The Master closes with code `1000` or is removed, or does not reconnect within the grace period |
 | Recipients | Every connected peer. If nobody was connected, the next joiner learns it from the snapshot |
 
 ## Fields
@@ -46,6 +46,7 @@ KCP        13 00 00 7b 22 64 61 74 61 22 3a 7b 22 6f 6c 64 5f 6d 61 73 74 65 72 
 - Update your Master id.
 - If you are the new Master, rebuild authoritative state from your own copy and resynchronise the others.
 - A Master who only dropped keeps the role during the grace period, and no event is sent.
+- A former Master who rejoins does not get the role back.
 
 ---
 [Protocol index](../../protocol.md) · [Framing](../framing.md) · [Errors](../errors.md)

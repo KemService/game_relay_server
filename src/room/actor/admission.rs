@@ -278,7 +278,7 @@ impl Actor {
         if !self
             .reserved
             .get(&peer)
-            .is_some_and(|deadline| now < *deadline)
+            .is_some_and(|deadline| deadline.is_none_or(|deadline| now < deadline))
             || self
                 .reconnect_tokens
                 .get(&peer)

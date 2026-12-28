@@ -78,7 +78,9 @@ Server shutdown closes a room from any state.
 | Start | Master command | Automatic when full |
 | Player leaves the lobby | Room continues | Room closes |
 
-A peer is **connected** or **reserved** (dropped, within the reconnect grace period). Master migration happens when a peer is removed, not when it is merely detached.
+A peer is **connected** or **reserved** (absent but able to reconnect). In the lobby a reserved peer is one that dropped, and it is removed when the reconnect grace period ends. During a match no seat is freed except by a kick: a dropped or departed peer stays reserved until the room closes. A match with no connected peer and no running grace period is closed, because the Relay keeps no game state.
+
+The Master role migrates when the Master is removed, leaves a match with close code `1000`, or outstays the grace period.
 
 Admin changes are copied into a room at allocation, so existing rooms keep their limits.
 

@@ -121,18 +121,36 @@ impl Actor {
         let until = now
             .checked_add(self.deadlines.reconnect_grace)
             .unwrap_or(now);
-        self.reserved.insert(peer, until);
+        self.reserved.insert(peer, Some(until));
         self.registration.update_counts(self.peers.len());
         true
+    }
+
+    /// Keeps the seat of an absent player until the room closes. The Relay
+    /// keeps no game state, so a match that nobody can hand over is cancelled.
+    pub(super) fn hold(&mut self, peer: PeerId, now: Instant) -> Option<CloseReason> {
+        self.reserved.insert(peer, None);
+        let (Mode::Direct { master, .. } | Mode::Matchmaking { master, .. }) = &self.mode;
+        if *master == Some(peer) {
+            self.migrate(peer, self.peers.keys().next().copied(), None, now);
+        }
+        (self.peers.is_empty() && self.reserved.values().all(Option::is_none))
+            .then_some(CloseReason::EmptyTimeout)
     }
 
     pub(super) fn expire_grace(&mut self, now: Instant) -> Option<CloseReason> {
         let expired: Vec<_> = self
             .reserved
             .iter()
-            .filter_map(|(&peer, &until)| (now >= until).then_some(peer))
+            .filter_map(|(&peer, &until)| until.filter(|&until| now >= until).map(|_| peer))
             .collect();
         for peer in expired {
+            if self.stage == RoomStage::InMatch {
+                if let Some(reason) = self.hold(peer, now) {
+                    return Some(reason);
+                }
+                continue;
+            }
             if let Some(reason) = self.leave(peer, now) {
                 return Some(reason);
             }

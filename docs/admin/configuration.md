@@ -83,7 +83,7 @@ All are **Boot** values and apply to every transport.
 | --- | --- | --- | --- |
 | `MASTER_JOIN_TIMEOUT_SEC` | `10` | 1 or more | Matchmaking: wait for the preferred Master after the first other player joins |
 | `MASTER_DISCONNECT_POLICY` | `migrate` | `migrate` | What happens to the Master role |
-| `RECONNECT_GRACE_SEC` | `15` | 1 or more | How long a dropped player keeps their slot |
+| `RECONNECT_GRACE_SEC` | `15` | 1 or more | How long a dropped player keeps their slot in the lobby, and the Master role during a match |
 | `PRE_MASTER_QUEUE_SIZE` | `128` | 1 or more | Messages to the Master held while no Master is connected |
 | `MAX_PACKET_SIZE_BYTES` | `65536` | 3 or more; see KCP below | Largest Relay frame |
 | `MAX_PACKETS_PER_SEC` | `120` | 1 or more | Inbound frames per connection; burst is twice this |
