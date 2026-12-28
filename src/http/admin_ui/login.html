@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · Relay Admin</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body class="auth-layout">
+  <main class="auth-main">
+    <div class="auth-brand"><span class="brand-logo" aria-hidden="true">R</span><strong>Relay Admin</strong></div>
+    <section class="card auth-card">
+      <h1>Sign in</h1>
+      <p class="muted">Use the root account or a registered account.</p>
+      <form id="login-form">
+          <label for="username">Username</label>
+          <input id="username" name="username" type="text" autocomplete="username" required>
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+          <p class="error" id="error" role="alert"></p>
+          <button type="submit">Sign in</button>
+      </form>
+    </section>
+    <p class="auth-link"><a href="/admin/register">Create an account</a></p>
+  </main>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

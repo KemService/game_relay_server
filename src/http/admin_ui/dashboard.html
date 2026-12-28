@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Dashboard · Relay Admin</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body class="app-layout">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="app-main">
+    <main>
+      <header class="page-header">
+        <div>
+          <h1>Dashboard</h1>
+          <p>Live status of this relay instance.</p>
+        </div>
+        <div class="live">
+          <div id="health-status"></div>
+          <span class="muted" id="updated" aria-live="off"></span>
+        </div>
+      </header>
+      <p class="error" id="error" role="alert"></p>
+      <div class="banner hidden" id="paused-banner">New connections are paused. Manage this on <a href="/admin/transports">Transports</a>.</div>
+      <div class="banner hidden" id="pending-banner">Saved transport settings are waiting for a Reset.</div>
+      <div class="stats" id="health"><p class="muted">Loading…</p></div>
+      <div class="dashboard-cols">
+        <section class="card">
+          <div class="card-head">
+            <h2>Transports</h2>
+            <a href="/admin/transports">Manage</a>
+          </div>
+          <div id="dash-transports"><p class="muted">Loading…</p></div>
+        </section>
+        <section class="card hidden" id="lifecycle-card">
+          <div class="card-head">
+            <h2>Lifecycle</h2>
+          </div>
+          <div id="controls"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Matchmaking · Relay Admin</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body class="app-layout">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="app-main">
+    <main>
+      <header class="page-header">
+        <div>
+          <h1>Matchmaking</h1>
+          <p>Connection to the Matchmaking server.</p>
+        </div>
+      </header>
+      <p class="error" id="error" role="alert"></p>
+      <section class="card">
+        <div class="card-head">
+          <h2>Connection</h2>
+          <div class="status-chip" id="matchmaking-status"></div>
+        </div>
+        <div id="matchmaking"><p class="muted">Loading…</p></div>
+        <div class="toolbar" id="matchmaking-controls"></div>
+      </section>
+    </main>
+  </div>
+  <div class="modal hidden" id="matchmaking-modal" role="dialog" aria-modal="true" aria-labelledby="matchmaking-title">
+    <section class="card dialog">
+      <h2 id="matchmaking-title">Edit Matchmaking connection</h2>
+      <p class="muted">New settings apply on the next Register.</p>
+      <form id="matchmaking-form"></form>
+      <p class="error" id="matchmaking-error" role="alert"></p>
+      <div class="modal-actions">
+        <button type="button" class="secondary" id="cancel-matchmaking">Cancel</button>
+        <button type="submit" form="matchmaking-form">Save</button>
+      </div>
+    </section>
+  </div>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

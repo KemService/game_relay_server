@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transports · Relay Admin</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body class="app-layout">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="app-main">
+    <main>
+      <header class="page-header">
+        <div>
+          <h1>Transports</h1>
+          <p>WebSocket, TCP and KCP listeners for game clients.</p>
+        </div>
+        <div class="page-actions" id="transport-actions"></div>
+      </header>
+      <p class="error" id="error" role="alert"></p>
+      <div class="banner hidden" id="paused-banner">New connections are paused. Connected players keep playing. A Reset or restart accepts connections again.</div>
+      <div class="banner hidden" id="pending-banner">Saved settings are waiting for a Reset. Press Reset on the <a href="/admin">Dashboard</a> once every room has closed; pausing new connections helps them empty. With Docker, publish a new port before using it.</div>
+      <div id="transports"><p class="muted">Loading…</p></div>
+    </main>
+  </div>
+  <div class="modal hidden" id="transport-modal" role="dialog" aria-modal="true" aria-labelledby="transport-title">
+    <section class="card dialog">
+      <h2 id="transport-title">Edit transport</h2>
+      <p class="muted">Changes apply after Reset or a restart.</p>
+      <form id="transport-form"></form>
+      <p class="error" id="transport-error" role="alert"></p>
+      <div class="modal-actions">
+        <button type="button" class="secondary" id="cancel-transport">Cancel</button>
+        <button type="submit" form="transport-form">Save</button>
+      </div>
+    </section>
+  </div>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

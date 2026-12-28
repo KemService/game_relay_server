@@ -1,0 +1,23 @@
+services:
+  game-relay-server:
+    build: .
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /data
+      # Inside the container every listener must accept the published ports.
+      BIND_ADDR: "0.0.0.0"
+      CONTROL_BIND_ADDR: "0.0.0.0"
+    ports:
+      - "${HTTP_PORT:-7778}:${HTTP_PORT:-7778}"
+      - "${CONTROL_PORT:-9000}:${CONTROL_PORT:-9000}"
+      # Game transports. A port changed on Admin must be changed here too.
+      - "${WS_PORT:-7780}:${WS_PORT:-7780}"
+      - "${TCP_PORT:-7777}:${TCP_PORT:-7777}"
+      - "${KCP_PORT:-7779}:${KCP_PORT:-7779}/udp"
+    volumes:
+      - relay-data:/data
+    stop_grace_period: "${SHUTDOWN_GRACE_SEC:-10}s"
+
+volumes:
+  relay-data:

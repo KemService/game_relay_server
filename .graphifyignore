@@ -1,0 +1,25 @@
+# graphify corpus — Rust sources and design docs; tooling, tests and ops are left out.
+
+# Agent / IDE configuration (not runtime)
+.claude/
+.cursor/
+CLAUDE.md
+
+# Tests (their INFERRED edges into production code add noise to the graph)
+/tests/
+src/**/tests/
+
+# Docker / Compose (deployment, not relay logic)
+docker-compose.yml
+docker-compose.matchmaking.yml
+docker-compose.override.yml
+Dockerfile
+.dockerignore
+
+# Artifacts, legal and config templates (no architectural symbols)
+Cargo.lock
+LICENSE
+.env.example
+
+# Local state (if present on disk)
+/data/

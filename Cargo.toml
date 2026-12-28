@@ -1,0 +1,31 @@
+[package]
+name = "game_relay_server"
+version = "1.0.0-beta"
+edition = "2024"
+
+[dependencies]
+argon2 = "0.5"
+axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "ws"] }
+base64 = "0.22"
+bytes = "1"
+futures-util = { version = "0.3", features = ["sink"] }
+getrandom = "0.4"
+kcp = "0.6"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+subtle = "2"
+time = { version = "0.3", features = ["formatting"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-tungstenite = { version = "0.29", default-features = false }
+tokio-util = { version = "0.7", default-features = false, features = ["codec"] }
+url = "2"
+
+[dev-dependencies]
+rcgen = "0.13"
+rusqlite = { version = "0.41", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std"] }
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }
+tokio-tungstenite = { version = "0.29", features = ["connect"] }

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Configuration · Relay Admin</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body class="app-layout">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="app-main">
+    <main>
+      <header class="page-header">
+        <div>
+          <h1>Configuration</h1>
+          <p>Room limits and timeouts. New rooms use the saved values.</p>
+        </div>
+        <button type="button" id="edit-config" class="hidden">Edit settings</button>
+      </header>
+      <p class="error" id="error" role="alert"></p>
+      <div id="config"><p class="muted">Loading…</p></div>
+    </main>
+  </div>
+  <div class="modal hidden" id="config-modal" role="dialog" aria-modal="true" aria-labelledby="config-title">
+    <section class="card dialog">
+      <h2 id="config-title">Edit configuration</h2>
+      <form id="config-form"></form>
+      <p class="error" id="config-error" role="alert"></p>
+      <div class="modal-actions">
+        <button type="button" class="secondary" id="cancel-config">Cancel</button>
+        <button type="submit" form="config-form">Save</button>
+      </div>
+    </section>
+  </div>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

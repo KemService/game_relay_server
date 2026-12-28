@@ -1,0 +1,10 @@
+services:
+  game-relay-server:
+    networks:
+      - default
+      - matchmaking
+
+networks:
+  matchmaking:
+    name: game_matchmaking_server_backend
+    external: true

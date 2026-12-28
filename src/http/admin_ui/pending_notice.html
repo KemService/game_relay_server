@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Pending approval · Relay Admin</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body class="app-layout">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="app-main">
+    <main>
+      <header class="page-header">
+        <div>
+          <h1>Pending approval</h1>
+          <p>Your account is not active yet.</p>
+        </div>
+      </header>
+      <p class="error" id="error" role="alert"></p>
+      <section class="card narrow">
+        <h2>Your account is waiting for approval</h2>
+        <p>Root must approve the account and assign view or edit permission before you can open the operations pages.</p>
+        <p><a href="/admin/profile">Edit my profile</a> · <a href="/admin/password">Change password</a></p>
+      </section>
+    </main>
+  </div>
+  <script src="/admin/app.js"></script>
+</body>
+</html>

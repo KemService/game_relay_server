@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Accounts · Relay Admin</title>
+  <link rel="stylesheet" href="/admin/app.css">
+</head>
+<body class="app-layout">
+  <aside class="sidebar" id="sidebar"></aside>
+  <div class="app-main">
+    <main>
+      <header class="page-header">
+        <div>
+          <h1>Accounts</h1>
+          <p>Who can use this admin site, and what they can do.</p>
+        </div>
+      </header>
+      <p class="error" id="error" role="alert"></p>
+      <section class="card">
+        <div class="card-head">
+          <h2>Approved accounts</h2>
+        </div>
+        <table class="data-table">
+          <thead>
+            <tr><th>Account</th><th>Permission</th><th>Status</th><th>Enabled</th><th>Actions</th></tr>
+          </thead>
+          <tbody id="accounts"></tbody>
+        </table>
+        <div class="pager" id="pager"></div>
+      </section>
+    </main>
+  </div>
+  <script src="/admin/app.js"></script>
+</body>
+</html>
