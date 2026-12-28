@@ -226,7 +226,7 @@ Rules:
 
 ### Player user_data
 
-The data arrives in Accept; the Relay never calls the account system. If any human has `user_data`, the room shares it: each player's data is sent to the room when they first join ([`USER_DATA`](../client/protocol.md#user-data)). When the room closes, the data the Master changed goes to Matchmaking in [match-end](#calls-from-the-relay), and Matchmaking writes it to the account system.
+The data arrives in Accept; the Relay never calls the account system. If any human has `user_data`, the room shares it: each player's data is sent to the room when they first join ([`USER_DATA`](../client/protocol/events/user-data.md)). When the room closes, the data the Master changed goes to Matchmaking in [match-end](#calls-from-the-relay), and Matchmaking writes it to the account system.
 
 Matchmaking takes data only from the first match-end of a match, and `204` does not promise it was written: it drops data that was changed elsewhere during the match. Data of running matches is held in memory, so a crash loses their changes. `user_data` is never logged.
 

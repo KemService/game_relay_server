@@ -35,8 +35,8 @@ You install, configure and run the server.
 
 You connect a game to a running server.
 
-- [Game client integration](docs/client/integration.md): quick start, public HTTP API, Direct rooms, Matchmaking join, reconnect
-- [Relay protocol](docs/client/protocol.md): binary frames, opcodes, events, error codes
+- [Game client integration](docs/client/integration.md): quick start, client design, Direct rooms, Matchmaking join, reconnect
+- [Relay protocol](docs/client/protocol.md): WebSocket, TCP and KCP transports, framing, errors, and one page per command and event with wire examples
 
 ### For server developers
 
